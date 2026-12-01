@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from unittest.mock import patch
 
+from freezegun import freeze_time
 import pytest
 
 from homeassistant.components.recorder.statistics import (
@@ -27,12 +28,12 @@ from custom_components.eon_next.statistics import (
 )
 from custom_components.eon_next.unit_prices import PricePeriod, Prices
 
-# Pin the hour to midday UTC so the now-relative test dates never coincide with
-# local midnight.  At local midnight a single daily-total usage row lands exactly
-# on the day start, which triggers the standing-charge "whole charge on one row"
-# collapse (statistics._standing_charge_shares) and makes the per-hour count tests
-# flaky for whichever hour maps to 00:00 local.
-_NOW = datetime.now(tz=timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+# A fixed "now", frozen by the autouse fixture below so the import code's
+# dt_util.utcnow()/now() agree with these test dates regardless of when the
+# suite runs.  Midday (not local midnight) avoids the standing-charge "whole
+# charge on one row" collapse (statistics._standing_charge_shares); mid-November
+# is a plain 24-hour, non-DST day.
+_NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
 _DAY_A = _NOW - timedelta(days=3)
 _DAY_B = _NOW - timedelta(days=5)
 # The price goes up from 20p to 30p between day B and day A.
@@ -43,6 +44,15 @@ _PERIODS = [
 _PRICES = Prices(_PERIODS, [])
 # Plus a standing charge of £2.40 a day.
 _WITH_STANDING = Prices(_PERIODS, [PricePeriod(_PERIODS[0].start, None, 2.4)])
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock() -> Generator[None, None, None]:
+    """Freeze wall-clock time to ``_NOW`` so the cost import's notion of "now"
+    (``dt_util.utcnow()``/``now()``) matches the now-relative test dates - making
+    these recorder-backed tests deterministic on any calendar date."""
+    with freeze_time(_NOW):
+        yield
 
 
 @pytest.fixture(autouse=True)
