@@ -637,6 +637,22 @@ function e(e,t,s,a){var i,n=arguments.length,r=n<3?t:null===a?a=Object.getOwnPro
   color: var(--eon-on-dark-muted);
 }
 
+/* Time-of-use tariff whose rate windows are still loading. */
+.tariff-loading-hint {
+  font-style: italic;
+  animation: tariff-loading-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes tariff-loading-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 /* --- Health card --- */
 
 .health-head {
@@ -796,7 +812,7 @@ function e(e,t,s,a){var i,n=arguments.length,r=n<3?t:null===a?a=Object.getOwnPro
       </button>
     `}_legendItem(e,t){return B`<span class="legend-item">
       <span class="legend-swatch" style="background:${e}"></span>${t}
-    </span>`}_fuelFootItems(e,t){const s=ye[e],a=this._legendItem(s.standColor,`${Me(t.standing_charge,0)} /day standing`),{peak:i,offPeak:n}=Te(Ae(this.hass,t.serial??null));return Ee(this.hass,t.serial??null)&&null!=i&&null!=n?B`
+    </span>`}_fuelFootItems(e,t){const s=ye[e],a=this._legendItem(s.standColor,`${Me(t.standing_charge,0)} /day standing`),{peak:i,offPeak:n}=Te(Ae(this.hass,t.serial??null));return Ee(this.hass,t.serial??null)&&null!=i&&null!=n&&i!==n?B`
         ${this._legendItem("var(--eon-green-light)",`${Me(n)} off-peak`)}
         ${this._legendItem(s.usageColor,`${Me(i)} peak`)} ${a}
       `:B`
@@ -822,7 +838,9 @@ function e(e,t,s,a){var i,n=arguments.length,r=n<3?t:null===a?a=Object.getOwnPro
         ${r?B`<div class="tariff-windows">
                 ${n.offPeak.length?this._windowRow("Off-peak",n.offPeak,"var(--eon-green-light)"):q}
                 ${n.peak.length?this._windowRow("Peak",n.peak,"var(--eon-elec)"):q}
-              </div>`:B`<div class="tariff-flat-hint">Same price around the clock.</div>`}
+              </div>`:i?B`<div class="tariff-flat-hint tariff-loading-hint">
+                  Getting tariff rate figures…
+                </div>`:B`<div class="tariff-flat-hint">Same price around the clock.</div>`}
       </button>
     `}_windowRow(e,t,s){return B`
       <div class="tariff-window">
@@ -1335,7 +1353,7 @@ function e(e,t,s,a){var i,n=arguments.length,r=n<3?t:null===a?a=Object.getOwnPro
         ${this._renderTariffCard(e,t,s)} ${this._renderRateStrip(e,s)}
         ${this._renderTimelines(e,t)}
       </div>
-    `}_renderTariffCard(e,t,s){const a=this.hass?.language??"en",i=e?.tariff_name??t?.tariff_name??"Tariff unavailable",n=we(this.hass,"sensor",e?.serial??t?.serial??null,"current_tariff"),r=Se(n,"tariff_valid_from"),o=Se(n,"tariff_valid_to"),l=Se(n,"tariff_type"),d=[];l&&d.push(l),r&&d.push(`started ${st(r,a)}`),o&&d.push(`locked until ${st(o,a)}`);const{peak:c,offPeak:h}=Te(Ae(this.hass,e?.serial??null)),p=s&&null!=c&&null!=h;return B`
+    `}_renderTariffCard(e,t,s){const a=this.hass?.language??"en",i=e?.tariff_name??t?.tariff_name??"Tariff unavailable",n=we(this.hass,"sensor",e?.serial??t?.serial??null,"current_tariff"),r=Se(n,"tariff_valid_from"),o=Se(n,"tariff_valid_to"),l=Se(n,"tariff_type"),d=[];l&&d.push(l),r&&d.push(`started ${st(r,a)}`),o&&d.push(`locked until ${st(o,a)}`);const{peak:c,offPeak:h}=Te(Ae(this.hass,e?.serial??null)),p=s&&null!=c&&null!=h&&c!==h;return B`
       <div class="card card--dark tariff-hero">
         <div class="tariff-hero-head">
           <div>

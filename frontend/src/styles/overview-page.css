@@ -200,6 +200,22 @@
   color: var(--eon-on-dark-muted);
 }
 
+/* Time-of-use tariff whose rate windows are still loading. */
+.tariff-loading-hint {
+  font-style: italic;
+  animation: tariff-loading-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes tariff-loading-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 /* --- Health card --- */
 
 .health-head {
