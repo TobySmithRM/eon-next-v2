@@ -439,6 +439,32 @@ class EonNextCoordinator(DataUpdateCoordinator):
                 "Cost statistics import failed for meter %s: %s", meter.serial, err
             )
 
+    async def async_reprice_costs(self, meter: Any) -> None:
+        """Reprice a meter's whole cost series over all stored consumption.
+
+        The backfill's per-chunk cost imports only price each chunk against the
+        consumption present at the time, so the stretch between the last costed
+        region and the live window can be left uncosted (with ~1p boundary
+        stubs).  Calling this once the backfill finishes a meter reprices
+        everything in a single pass (``since=None``), so a clear-and-rebuild
+        leaves complete cost without needing an integration reload.
+        """
+        try:
+            prices = await self.prices.async_prices(meter)
+            if await async_import_cost_statistics(
+                self.hass,
+                meter.serial,
+                meter.type,
+                prices,
+                None,
+                include_standing_charge=self.include_standing_charge,
+            ):
+                self._costs_repriced.add(meter.serial)
+        except EonNextAuthError:
+            raise
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug("Cost reprice failed for meter %s: %s", meter.serial, err)
+
     async def _fetch_tariff_data(self, account) -> dict[str, dict[str, Any]] | None:
         """Fetch tariff agreement data for all meter points on an account."""
         try:

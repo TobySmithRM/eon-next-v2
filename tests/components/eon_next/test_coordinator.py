@@ -578,6 +578,48 @@ class TestImportCosts:
         assert import_costs.await_args.kwargs == {"include_standing_charge": True}
 
     @pytest.mark.asyncio
+    async def test_reprice_costs_always_reprices_from_scratch(self) -> None:
+        """async_reprice_costs always passes since=None (a full reprice over all
+        stored consumption), even after a prior incremental import - used when
+        the backfill finishes a meter so the whole series is filled."""
+        meter = SimpleNamespace(serial="m1", type="gas")
+        coord = self._coordinator(self._PRICES)
+        coord._costs_repriced.add("m1")  # a prior incremental import happened
+        with patch(
+            "custom_components.eon_next.coordinator.async_import_cost_statistics",
+            new_callable=AsyncMock,
+            return_value=True,
+        ) as import_costs:
+            await coord.async_reprice_costs(meter)
+        assert import_costs.await_args.args == (
+            coord.hass,
+            "m1",
+            "gas",
+            self._PRICES,
+            None,
+        )
+        assert import_costs.await_args.kwargs == {"include_standing_charge": True}
+
+    @pytest.mark.asyncio
+    async def test_reprice_costs_failure_does_not_escape(self) -> None:
+        meter = SimpleNamespace(serial="m1", type="gas")
+        coord = self._coordinator(self._PRICES)
+        with patch(
+            "custom_components.eon_next.coordinator.async_import_cost_statistics",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("recorder gone"),
+        ):
+            await coord.async_reprice_costs(meter)
+
+    @pytest.mark.asyncio
+    async def test_reprice_costs_auth_failure_not_hidden(self) -> None:
+        meter = SimpleNamespace(serial="m1", type="gas")
+        coord = self._coordinator(self._PRICES)
+        coord.prices.async_prices.side_effect = EonNextAuthError("expired")
+        with pytest.raises(EonNextAuthError):
+            await coord.async_reprice_costs(meter)
+
+    @pytest.mark.asyncio
     async def test_keeps_repricing_everything_until_it_succeeds(self) -> None:
         meter = SimpleNamespace(serial="m1", type="gas")
         coord = self._coordinator(Prices([], []))
