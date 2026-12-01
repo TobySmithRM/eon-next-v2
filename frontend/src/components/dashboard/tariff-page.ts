@@ -226,7 +226,9 @@ function buildRateBars(rates: DayRate[], fallbackRate: number | null): HalfHourB
       const end = new Date(w.end)
       if (isNaN(start.getTime()) || isNaN(end.getTime())) continue
       if (slotMid >= start && slotMid < end) {
-        rate = w.rate
+        // Rate may be null while the schedule loads; still shade the off-peak
+        // window (via isOffPeak) and fall back to the flat rate for bar height.
+        rate = w.rate ?? fallbackRate ?? 0
         offPeak = w.isOffPeak
         break
       }
