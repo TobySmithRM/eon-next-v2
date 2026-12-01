@@ -84,10 +84,18 @@ for every stable release **and** every beta.
 Template (matches the established beta notes, e.g. `v2.6.0-beta.3`):
 
 1. **Lead line.** For a beta: `Beta build of **X.Y.Z** for testing ahead of the full
-   release.` plus, for the Nth beta, `(Nth beta — adds … on top of beta.(N-1).)`
+   release.` plus, for the Nth beta, a one-line nod to what is newest in this beta
+   (e.g. `(Nth beta — adds the … fix on top of beta.(N-1).)`). The lead may point out
+   the latest delta, but the Changes list below is **cumulative**, not a delta.
 2. **Theme sentence.** One or two sentences on the point of the release; surface any
    required action up front.
-3. **Changes**, grouped under `## Features` and/or `## Bug fixes`. Each bullet:
+3. **Changes**, grouped under `## Features` and/or `## Bug fixes`. **A beta's Changes
+   list is cumulative: include every feature and fix since the last full release, not
+   just what changed since the previous beta.** Each beta is therefore a complete
+   preview of the eventual stable release notes — a tester landing on `beta.N` sees the
+   whole 2.6.0 story, not a fragment. (Carry entries forward from earlier betas,
+   refreshing wording as needed; the final stable notes are essentially the last beta's
+   list.) Each bullet:
    - a **bold plain-English lead-in**, then what changed (before -> after for fixes),
    - user-facing language, not commit-speak,
    - issue link(s): `([#NN](https://github.com/TobySmithRM/eon-next-v2/issues/NN))`.

@@ -50,9 +50,11 @@ If instructions conflict and precedence does not resolve it, ask the user before
 - Release notes are hand-written, not auto-generated: release-please only emits a factual
   commit list, so every stable release and every beta needs human notes (what changed and
   why) and, when a change corrects historical consumption/cost data, an explicit
-  re-backfill callout. Betas are ephemeral tagged pre-releases that must carry the
-  `eon_next.zip` asset or HACS install fails. See `docs/ai/workflows.md`
-  ("Human Release Notes" and "Cutting a Beta / Pre-release").
+  re-backfill callout. A beta's notes are **cumulative since the last full release** (every
+  feature/fix in the line so far, not just the delta on the previous beta), so each beta
+  reads as a complete preview of the stable release. Betas are ephemeral tagged
+  pre-releases that must carry the `eon_next.zip` asset or HACS install fails. See
+  `docs/ai/workflows.md` ("Human Release Notes" and "Cutting a Beta / Pre-release").
 
 ## Pre-Push Code Review
 
