@@ -346,6 +346,26 @@ class TestBuildDayRates:
         # so consumers that need a genuine split ignore it (equal rates).
         assert all(r["rate"] == pytest.approx(0.18) for r in rates)
 
+    def test_pattern_windows_with_no_rate_yet(self) -> None:
+        """When E.ON's first response omits the inline rates, the averaged
+        unit rate is also None.  We still emit the pattern's window *times*
+        (with a null rate) so the card shows when peak/off-peak fall."""
+        data = {
+            "tariff_unit_rate": None,
+            "tariff_is_tou": True,
+            "tariff_code": "E-TOU-NEXT_DRIVE_FIXED_V24-H",
+            "tariff_rates_schedule": None,
+        }
+        with _patch_now(_local_at(12)):
+            rates = build_day_rates(data)
+        assert len(rates) >= 2
+        assert any(r["is_off_peak"] for r in rates)
+        assert any(not r["is_off_peak"] for r in rates)
+        # Rate is unknown until the schedule arrives: times present, rate null.
+        assert all(r["rate"] is None for r in rates)
+        for r in rates:
+            assert r["start"] and r["end"]
+
 
 # ═══════════════════════════════════════════════════════════════
 # Edge cases

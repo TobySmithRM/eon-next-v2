@@ -245,7 +245,8 @@ export function attrString(entity: HassEntity | null, key: string): string | nul
 export interface DayRate {
   start: string
   end: string
-  rate: number
+  /** £/kWh, or null when the window time is known but the rate is still loading. */
+  rate: number | null
   isOffPeak: boolean
 }
 
@@ -261,11 +262,15 @@ export function readDayRates(
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const r = item as Record<string, unknown>
-    const rate = Number(r.rate)
-    if (!Number.isFinite(rate)) continue
+    if (typeof r.start !== 'string' || typeof r.end !== 'string') continue
+    // Keep windows whose rate isn't known yet (schedule still loading, just
+    // after a restart) so the time ranges and off-peak shading can render;
+    // consumers that need a number treat a null rate as "unknown".
+    const num = Number(r.rate)
+    const rate = r.rate == null || !Number.isFinite(num) ? null : num
     out.push({
-      start: typeof r.start === 'string' ? r.start : '',
-      end: typeof r.end === 'string' ? r.end : '',
+      start: r.start,
+      end: r.end,
       rate,
       isOffPeak: r.is_off_peak === true
     })
@@ -285,7 +290,7 @@ export function splitDayRates(rates: DayRate[]): {
   let peak: number | null = null
   let offPeak: number | null = null
   for (const w of rates) {
-    if (!Number.isFinite(w.rate)) continue
+    if (w.rate == null || !Number.isFinite(w.rate)) continue
     if (w.isOffPeak) {
       offPeak = offPeak === null ? w.rate : Math.min(offPeak, w.rate)
     } else {
