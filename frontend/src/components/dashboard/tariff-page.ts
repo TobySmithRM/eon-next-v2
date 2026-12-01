@@ -68,7 +68,9 @@ class EonTariffPage extends LitElement {
     // single (averaged) rate. Off-peak uses the green shared with the rate strip
     // and the usage bars.
     const { peak, offPeak } = splitDayRates(readDayRates(this.hass, elec?.serial ?? null))
-    const showSplit = tou && peak != null && offPeak != null
+    // Distinct tiers only: a still-loading schedule yields a placeholder mean
+    // rate for both windows, which must not be shown as a peak/off-peak split.
+    const showSplit = tou && peak != null && offPeak != null && peak !== offPeak
 
     return html`
       <div class="card card--dark tariff-hero">

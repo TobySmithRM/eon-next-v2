@@ -327,6 +327,25 @@ class TestBuildDayRates:
         if peak:
             assert peak[0]["rate"] == pytest.approx(0.25)
 
+    def test_pattern_windows_before_schedule_arrives(self) -> None:
+        """A ToU tariff with a known pattern but no schedule yet still draws
+        the window *times*, using the mean unit rate as a placeholder for both
+        tiers until the real per-tier rates arrive."""
+        data = {
+            "tariff_unit_rate": 0.18,
+            "tariff_is_tou": True,
+            "tariff_code": "E-1R-NEXT-DRIVE-01",
+            "tariff_rates_schedule": None,
+        }
+        with _patch_now(_local_at(12)):
+            rates = build_day_rates(data)
+        assert len(rates) >= 2
+        assert any(r["is_off_peak"] for r in rates)
+        assert any(not r["is_off_peak"] for r in rates)
+        # Placeholder: both tiers carry the mean rate until the schedule lands,
+        # so consumers that need a genuine split ignore it (equal rates).
+        assert all(r["rate"] == pytest.approx(0.18) for r in rates)
+
 
 # ═══════════════════════════════════════════════════════════════
 # Edge cases

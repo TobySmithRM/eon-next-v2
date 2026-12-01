@@ -886,16 +886,25 @@ def build_day_rates(meter_data: dict[str, Any]) -> list[dict[str, Any]]:
         if rates:
             return rates
 
-    # Pattern fallback - construct windows from known tariff structure
+    # Pattern fallback - construct windows from the known tariff structure.
+    # The pattern alone fixes the peak/off-peak *window times*, so we can draw
+    # them even before the half-hourly schedule arrives (e.g. just after a
+    # restart, when E.ON's first agreements response omits the inline rates).
+    # When we have two distinct schedule rates we use them; otherwise we show
+    # the window times with the mean unit rate as a placeholder for both tiers
+    # until the real per-tier rates land.  Consumers that surface per-tier
+    # prices ignore an equal split, so no misleading rate is shown.
     pattern = get_tariff_pattern(tariff_code)
-    if pattern and pattern.windows and schedule:
-        distinct = _distinct_rates_pence(schedule)
+    if pattern and pattern.windows:
+        distinct = _distinct_rates_pence(schedule) if schedule else []
         if len(distinct) >= 2:
             off_peak_rate = _pence_to_pounds(distinct[0])
             peak_rate = _pence_to_pounds(distinct[-1])
-            return _build_pattern_day_windows(
-                today, now.tzinfo, pattern.windows, off_peak_rate, peak_rate
-            )
+        else:
+            off_peak_rate = peak_rate = float(unit_rate)
+        return _build_pattern_day_windows(
+            today, now.tzinfo, pattern.windows, off_peak_rate, peak_rate
+        )
 
     return []
 

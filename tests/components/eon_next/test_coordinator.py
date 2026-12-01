@@ -10,11 +10,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from custom_components.eon_next.coordinator import EonNextCoordinator
+from custom_components.eon_next.coordinator import (
+    EonNextCoordinator,
+    _TARIFF_RETRY_DELAYS,
+)
 from custom_components.eon_next.eonnext import EonNextApiError, EonNextAuthError
 from custom_components.eon_next.unit_prices import PricePeriod, Prices
 
@@ -610,3 +613,57 @@ class TestImportCosts:
 
         with pytest.raises(EonNextAuthError):
             await coord.async_import_costs(meter, _REF_NOW)
+
+
+class TestTariffScheduleRetry:
+    """Short-retry behaviour when a ToU rate schedule has not arrived yet."""
+
+    @staticmethod
+    def _tou(schedule) -> dict[str, Any]:
+        return {"m1": {"tariff_is_tou": True, "tariff_rates_schedule": schedule}}
+
+    @staticmethod
+    def _bare() -> EonNextCoordinator:
+        coord = EonNextCoordinator.__new__(EonNextCoordinator)
+        coord.hass = object()
+        coord._tariff_retry_unsub = None
+        coord._tariff_retry_count = 0
+        return coord
+
+    def test_incomplete_detects_missing_schedule(self) -> None:
+        assert EonNextCoordinator._tariff_schedule_incomplete(self._tou(None))
+        assert EonNextCoordinator._tariff_schedule_incomplete(self._tou([]))
+
+    def test_incomplete_false_when_schedule_present(self) -> None:
+        assert not EonNextCoordinator._tariff_schedule_incomplete(
+            self._tou([{"value": 7.0}])
+        )
+
+    def test_incomplete_ignores_flat_tariff(self) -> None:
+        data = {"m1": {"tariff_is_tou": False, "tariff_rates_schedule": None}}
+        assert not EonNextCoordinator._tariff_schedule_incomplete(data)
+
+    def test_schedules_bounded_retries_while_incomplete(self) -> None:
+        coord = self._bare()
+        with patch(
+            "custom_components.eon_next.coordinator.async_call_later",
+            return_value=lambda: None,
+        ) as mock_later:
+            for _ in range(len(_TARIFF_RETRY_DELAYS) + 3):
+                coord._schedule_tariff_retry(self._tou(None))
+        # One retry per configured delay, then it gives up to the regular poll.
+        assert mock_later.call_count == len(_TARIFF_RETRY_DELAYS)
+
+    def test_complete_schedule_cancels_pending_and_resets(self) -> None:
+        coord = self._bare()
+        cancel = Mock()
+        with patch(
+            "custom_components.eon_next.coordinator.async_call_later",
+            return_value=cancel,
+        ):
+            coord._schedule_tariff_retry(self._tou(None))
+            assert coord._tariff_retry_count == 1
+            coord._schedule_tariff_retry(self._tou([{"value": 7.0}]))
+        cancel.assert_called_once()
+        assert coord._tariff_retry_count == 0
+        assert coord._tariff_retry_unsub is None

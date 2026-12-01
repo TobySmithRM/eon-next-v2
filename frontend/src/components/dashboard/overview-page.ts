@@ -321,8 +321,13 @@ class EonOverviewPage extends LitElement {
       `${formatPence(meter.standing_charge, 0)} /day standing`
     )
     const { peak, offPeak } = splitDayRates(readDayRates(this.hass, meter.serial ?? null))
+    // Require distinct tiers: while the schedule is still loading the windows
+    // carry a placeholder mean rate for both, which must not read as a split.
     const showSplit =
-      isTimeOfUse(this.hass, meter.serial ?? null) && peak != null && offPeak != null
+      isTimeOfUse(this.hass, meter.serial ?? null) &&
+      peak != null &&
+      offPeak != null &&
+      peak !== offPeak
     if (showSplit) {
       return html`
         ${this._legendItem('var(--eon-green-light)', `${formatPence(offPeak)} off-peak`)}
@@ -383,7 +388,13 @@ class EonOverviewPage extends LitElement {
                     : nothing
                 }
               </div>`
-            : html`<div class="tariff-flat-hint">Same price around the clock.</div>`
+            : tou
+              ? // Time-of-use tariff, but the peak/off-peak rate windows
+                // haven't arrived from the API yet. Don't imply a flat rate.
+                html`<div class="tariff-flat-hint tariff-loading-hint">
+                  Getting tariff rate figures…
+                </div>`
+              : html`<div class="tariff-flat-hint">Same price around the clock.</div>`
         }
       </button>
     `

@@ -6,7 +6,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -28,6 +30,13 @@ from .tariff_helpers import RateLookup, cost_consumption_entries, get_current_ra
 from .unit_prices import PriceHistory, price_at
 
 _LOGGER = logging.getLogger(__name__)
+
+# When a poll finds a time-of-use tariff whose half-hourly schedule has not
+# arrived yet (E.ON's first agreements response after a restart often omits the
+# inline rates), retry on these short delays - in seconds - instead of waiting
+# for the next 30-minute poll.  Exhausting the list falls back to the regular
+# poll cadence.
+_TARIFF_RETRY_DELAYS = (30, 60, 120, 240)
 
 
 def ev_data_key(device_id: str) -> str:
@@ -52,6 +61,9 @@ class EonNextCoordinator(DataUpdateCoordinator):
         self._costs_repriced: set[str] = set()
         self._cost_warning_logged: set[str] = set()
         self._consumption_probed: set[str] = set()
+        # Short-retry state for a still-loading time-of-use rate schedule.
+        self._tariff_retry_unsub: CALLBACK_TYPE | None = None
+        self._tariff_retry_count = 0
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         """Fetch data from the Eon Next API."""
@@ -377,7 +389,59 @@ class EonNextCoordinator(DataUpdateCoordinator):
         if not data and errors:
             raise UpdateFailed(f"Failed to fetch any data: {'; '.join(errors)}")
 
+        self._schedule_tariff_retry(data)
         return data
+
+    @staticmethod
+    def _tariff_schedule_incomplete(data: dict[str, dict[str, Any]]) -> bool:
+        """Whether any time-of-use meter still lacks its rate schedule."""
+        return any(
+            isinstance(value, dict)
+            and value.get("tariff_is_tou")
+            and not value.get("tariff_rates_schedule")
+            for value in data.values()
+        )
+
+    @callback
+    def _cancel_tariff_retry(self) -> None:
+        """Cancel a pending short retry, if any."""
+        if self._tariff_retry_unsub is not None:
+            self._tariff_retry_unsub()
+            self._tariff_retry_unsub = None
+
+    @callback
+    def _schedule_tariff_retry(self, data: dict[str, dict[str, Any]]) -> None:
+        """Retry soon when a ToU rate schedule is still missing, else reset.
+
+        E.ON's first agreements response after a restart often omits the
+        half-hourly rates, so without this the schedule would not refresh until
+        the next 30-minute poll.  Retries are bounded by ``_TARIFF_RETRY_DELAYS``
+        and stop as soon as the schedule arrives.
+        """
+        self._cancel_tariff_retry()
+        if not self._tariff_schedule_incomplete(data):
+            self._tariff_retry_count = 0
+            return
+        if self._tariff_retry_count >= len(_TARIFF_RETRY_DELAYS):
+            return  # Give up; the regular poll keeps trying.
+        delay = _TARIFF_RETRY_DELAYS[self._tariff_retry_count]
+        self._tariff_retry_count += 1
+
+        async def _retry(_now) -> None:
+            self._tariff_retry_unsub = None
+            _LOGGER.debug(
+                "Time-of-use rate schedule still missing; retrying tariff "
+                "fetch in-between polls (attempt %d)",
+                self._tariff_retry_count,
+            )
+            await self.async_request_refresh()
+
+        self._tariff_retry_unsub = async_call_later(self.hass, delay, _retry)
+
+    async def async_shutdown(self) -> None:
+        """Cancel the short retry timer before the coordinator is torn down."""
+        self._cancel_tariff_retry()
+        await super().async_shutdown()
 
     def _find_meter(self, serial: str) -> Any | None:
         """Return the meter object with ``serial``, or None."""
