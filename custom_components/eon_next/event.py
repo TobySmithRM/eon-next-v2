@@ -65,6 +65,34 @@ class CurrentDayRatesEvent(EonNextEventBase):
         self._tariff_code: str | None = None
 
     @callback
+    def _seed_from_coordinator(self) -> bool:
+        """Populate the cache from data already present; True when seeded.
+
+        Unlike the plain sensors (which read coordinator data live in their
+        properties), this entity caches its schedule and only recomputes it in
+        ``_handle_coordinator_update`` - which the coordinator invokes on
+        refreshes *after* the entity is added.  The config-entry first refresh
+        completes before the platform is set up, so without seeding the schedule
+        would stay blank until the next poll after every restart.
+        """
+        data = self._meter_data
+        if data is None:
+            return False
+        rates = build_day_rates(data)
+        if not rates:
+            return False
+        self._rates = rates
+        self._tariff_code = data.get("tariff_code")
+        return True
+
+    async def async_added_to_hass(self) -> None:
+        """Seed from the already-fetched data so the schedule isn't blank until
+        the first poll after a restart."""
+        await super().async_added_to_hass()
+        if self._seed_from_coordinator():
+            self.async_write_ha_state()
+
+    @callback
     def _handle_coordinator_update(self) -> None:
         """Fire rates_updated only when the schedule or tariff actually changes.
 

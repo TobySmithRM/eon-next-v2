@@ -330,6 +330,27 @@ class TestCurrentDayRatesEvent:
         entity = CurrentDayRatesEvent(coord, meter)
         assert entity.available is True
 
+    def test_seeds_rates_on_add(self) -> None:
+        """Reflect data already present at setup: the first refresh runs before
+        the platform is added, so _handle_coordinator_update wouldn't fire for
+        it and the schedule would otherwise be blank until the next poll."""
+        meter = _make_meter()
+        coord = _make_coordinator({meter.serial: _flat_meter_data()})
+        entity = CurrentDayRatesEvent(coord, meter)
+        assert entity._rates == []  # nothing cached yet
+        with _patch_now():
+            seeded = entity._seed_from_coordinator()
+        assert seeded is True
+        assert entity._rates
+        assert entity._tariff_code == "E-1R-NEXT-FLEX-01"
+
+    def test_seed_noop_without_data(self) -> None:
+        meter = _make_meter()
+        entity = CurrentDayRatesEvent(_make_coordinator({}), meter)
+        with _patch_now():
+            assert entity._seed_from_coordinator() is False
+        assert entity._rates == []
+
     def test_retains_schedule_on_transient_gap(self) -> None:
         """A momentary missing or tariff-less snapshot must not blank a good
         schedule - the dashboard reads this entity's rates, and other sensors
