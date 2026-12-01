@@ -836,14 +836,14 @@ def build_day_rates(meter_data: dict[str, Any]) -> list[dict[str, Any]]:
     unit_rate = meter_data.get("tariff_unit_rate")
     tariff_code = meter_data.get("tariff_code")
 
+    if unit_rate is None:
+        return []
+
     now = dt_util.now()
     today = now.date()
 
-    # Flat rate: single window.  Needs a known rate - there are no windows to
-    # show without one.
+    # Flat rate: single window
     if not is_tou:
-        if unit_rate is None:
-            return []
         day_start, day_end = _local_day_bounds(today, now.tzinfo)
         return [
             {
@@ -886,24 +886,22 @@ def build_day_rates(meter_data: dict[str, Any]) -> list[dict[str, Any]]:
         if rates:
             return rates
 
-    # Pattern fallback - construct the peak/off-peak *window times* from the
-    # known tariff structure even before any rate is available (e.g. just after
-    # a restart, when E.ON's first agreements response omits the inline rates -
-    # and with them the averaged unit rate too).  Use the real split rates when
-    # the schedule has them, the mean when that is all we have, otherwise None
-    # so the card can still show *when* the windows fall while the rate loads.
+    # Pattern fallback - construct windows from the known tariff structure.
+    # The pattern alone fixes the peak/off-peak *window times*, so we can draw
+    # them even before the half-hourly schedule arrives (e.g. just after a
+    # restart, when E.ON's first agreements response omits the inline rates).
+    # When we have two distinct schedule rates we use them; otherwise we show
+    # the window times with the mean unit rate as a placeholder for both tiers
+    # until the real per-tier rates land.  Consumers that surface per-tier
+    # prices ignore an equal split, so no misleading rate is shown.
     pattern = get_tariff_pattern(tariff_code)
     if pattern and pattern.windows:
         distinct = _distinct_rates_pence(schedule) if schedule else []
-        off_peak_rate: float | None
-        peak_rate: float | None
         if len(distinct) >= 2:
             off_peak_rate = _pence_to_pounds(distinct[0])
             peak_rate = _pence_to_pounds(distinct[-1])
-        elif unit_rate is not None:
-            off_peak_rate = peak_rate = float(unit_rate)
         else:
-            off_peak_rate = peak_rate = None
+            off_peak_rate = peak_rate = float(unit_rate)
         return _build_pattern_day_windows(
             today, now.tzinfo, pattern.windows, off_peak_rate, peak_rate
         )
@@ -915,15 +913,10 @@ def _build_pattern_day_windows(
     today: dt_mod.date,
     tz: tzinfo | None,
     windows: list[TariffRateWindow],
-    off_peak_rate: float | None,
-    peak_rate: float | None,
+    off_peak_rate: float,
+    peak_rate: float,
 ) -> list[dict[str, Any]]:
-    """Construct a full day of rate windows from a tariff pattern.
-
-    ``off_peak_rate`` / ``peak_rate`` may be ``None`` when the rate is not yet
-    known: the window *times* are still emitted so the dashboard can show when
-    peak/off-peak fall while the rate loads.
-    """
+    """Construct a full day of rate windows from a tariff pattern."""
     day_start, day_end = _local_day_bounds(today, tz)
 
     # Collect off-peak intervals as datetime ranges within today

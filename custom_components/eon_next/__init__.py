@@ -323,7 +323,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> 
     if unload_ok:
         await entry.runtime_data.cost_trackers.async_shutdown()
         await entry.runtime_data.backfill.async_stop()
-        await entry.runtime_data.coordinator.async_shutdown()
         await entry.runtime_data.api.async_close()
 
         # Reconcile frontend, excluding the entry being unloaded
