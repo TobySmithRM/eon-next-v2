@@ -47,6 +47,12 @@ If instructions conflict and precedence does not resolve it, ask the user before
   - `.release-please-manifest.json` `.` must match `manifest.json` `version` when present.
   - Do not merge changes that leave these versions drifted.
 - For user-visible behavior changes, update both `README.md` and `CHANGELOG.md` in the same change before marking work complete.
+- Release notes are hand-written, not auto-generated: release-please only emits a factual
+  commit list, so every stable release and every beta needs human notes (what changed and
+  why) and, when a change corrects historical consumption/cost data, an explicit
+  re-backfill callout. Betas are ephemeral tagged pre-releases that must carry the
+  `eon_next.zip` asset or HACS install fails. See `docs/ai/workflows.md`
+  ("Human Release Notes" and "Cutting a Beta / Pre-release").
 
 ## Pre-Push Code Review
 
