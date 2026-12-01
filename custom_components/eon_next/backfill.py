@@ -327,15 +327,24 @@ class EonNextBackfillManager:
         results list (possibly empty).  Raises :class:`EonNextApiError` on
         transport failure so the caller can leave the cursor for a retry.
         """
-        period_from = self._utc_boundary_iso(start_date)
+        # The consumption endpoint omits the bucket whose interval_start equals
+        # period_from, so a chunk's first day (daily) or first 00:00-00:30 slot
+        # (half-hourly) was being dropped - every Nth day on an N-day daily
+        # chunk.  Start the window one day earlier so the wanted range sits
+        # strictly inside it; the extra leading day overlaps the previous chunk
+        # and is overwritten idempotently by the hour-keyed merge.  page_size
+        # carries headroom so that extra day never truncates the oldest wanted
+        # bucket under the API's newest-first ordering.
+        period_from = self._utc_boundary_iso(start_date - timedelta(days=1))
         period_to = self._utc_boundary_iso(end_date + timedelta(days=1))
         day_count = (end_date - start_date).days + 1
         if half_hourly:
-            # 48 slots a day, plus headroom for a 25-hour DST day.
-            page_size = day_count * 48 + 48
+            # ~48 slots/day; +1 day for the widened window, +48 for a 25h DST day.
+            page_size = (day_count + 1) * 48 + 48
             group_by = None
         else:
-            page_size = day_count
+            # +2 for the widened leading day and an inclusive upper boundary.
+            page_size = day_count + 2
             group_by = "day"
         result = await self.api.async_get_consumption(
             meter.type,
@@ -347,6 +356,28 @@ class EonNextBackfillManager:
             period_to=period_to,
         )
         return (result or {}).get("results") or []
+
+    @staticmethod
+    def _missing_daily_days(
+        consumption: list[dict[str, Any]], start_date: date, end_date: date
+    ) -> list[date]:
+        """Local days in [start, end] for which no daily bucket was returned.
+
+        A safety net: after widening the request window a complete chunk should
+        cover every day, so any remaining gap means the API withheld data for a
+        day and is worth flagging rather than silently importing a hole.
+        """
+        present: set[date] = set()
+        for row in consumption:
+            parsed = dt_util.parse_datetime(str(row.get("interval_start") or ""))
+            if parsed is not None:
+                present.add(dt_util.as_local(parsed).date())
+        span = (end_date - start_date).days + 1
+        return [
+            day
+            for i in range(span)
+            if (day := start_date + timedelta(days=i)) not in present
+        ]
 
     async def _wait_or_stop(self, seconds: int) -> bool:
         try:
@@ -696,6 +727,20 @@ class EonNextBackfillManager:
                     continue
 
                 if consumption:
+                    if not half_hourly and (
+                        gaps := self._missing_daily_days(
+                            consumption, start_date, end_date
+                        )
+                    ):
+                        _LOGGER.warning(
+                            "Daily backfill for meter %s got no data for %d day(s) "
+                            "in %s→%s: %s",
+                            meter.serial,
+                            len(gaps),
+                            start_date,
+                            end_date,
+                            ", ".join(d.isoformat() for d in gaps),
+                        )
                     # Half-hourly buckets are imported as hourly rows (splittable
                     # by time-of-use); supersede any lone daily bucket a prior
                     # flat-rate backfill left on the same day.  Daily buckets are
