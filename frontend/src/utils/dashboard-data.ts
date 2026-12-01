@@ -589,8 +589,24 @@ function barLabel(
 
 // --- Month-to-date / projection ---------------------------------------------
 
+/**
+ * The usage cost of one day: the backend's actual off-peak + peak cost when a
+ * time-of-use split is available for that day, otherwise flat consumption ×
+ * rate. This keeps month totals consistent with the per-day peak/off-peak bars
+ * instead of pricing every kWh at a single (peak/averaged) rate.
+ */
+function entryUsageCost(e: ConsumptionHistoryEntry, rate: number): number {
+  if (e.split_available === true && e.peak_cost != null && e.offpeak_cost != null) {
+    return Math.max(0, e.offpeak_cost) + Math.max(0, e.peak_cost)
+  }
+  return Math.max(0, e.consumption) * rate
+}
+
 export interface MonthCost {
-  /** Cost so far this calendar month (usage × current rate + standing/day). */
+  /**
+   * Cost so far this calendar month: each day's time-of-use split cost when
+   * available (else usage × current rate), plus the standing charge per day.
+   */
   monthToDate: number
   /** Days of the current month with data. */
   daysWithData: number
@@ -624,7 +640,7 @@ export function computeMonthCost(
   for (const e of entries) {
     const d = new Date(`${e.date}T00:00:00`)
     if (isNaN(d.getTime())) continue
-    const cost = Math.max(0, e.consumption) * r + stand
+    const cost = entryUsageCost(e, r) + stand
     if (d.getFullYear() === curYear && d.getMonth() === curMonth) {
       mtd += cost
       mtdDays++
@@ -667,7 +683,7 @@ export function computeMonthSplit(
     const d = new Date(`${e.date}T00:00:00`)
     if (isNaN(d.getTime())) continue
     if (d.getFullYear() === curYear && d.getMonth() === curMonth) {
-      usage += Math.max(0, e.consumption) * r
+      usage += entryUsageCost(e, r)
       standing += stand
       days++
     }
