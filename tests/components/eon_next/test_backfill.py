@@ -424,6 +424,70 @@ async def test_tou_meter_falls_back_to_daily_when_no_half_hourly(monkeypatch) ->
     assert import_mock.await_args.kwargs["supersede_daily_buckets"] is False
 
 
+@pytest.mark.asyncio
+async def test_daily_chunk_covers_first_day_despite_exclusive_boundary(monkeypatch) -> None:
+    """A daily chunk must import its first day even if the API omits period_from.
+
+    E.ON's consumption endpoint doesn't return the bucket whose interval_start
+    equals period_from, which previously dropped the first day of every daily
+    chunk (every Nth day on an N-day chunk). The request window now starts a day
+    early so the whole chunk is covered.
+    """
+    meter = _meter("g1", "gas")
+    manager = _manager(
+        {
+            CONF_BACKFILL_ENABLED: True,
+            CONF_BACKFILL_CHUNK_DAYS: 4,
+            CONF_BACKFILL_REQUESTS_PER_RUN: 1,
+            CONF_BACKFILL_DELAY_SECONDS: 0,
+        },
+        [meter],
+    )
+    start = _REF_DATE - timedelta(days=8)  # a full 4-day chunk, all before yesterday
+    end = start + timedelta(days=3)
+    manager._state = {
+        "initialized": True,
+        "rebuild_done": True,
+        "lookback_days": 3650,
+        "meters": {"g1": {"next_start": start.isoformat(), "done": False}},
+    }
+    manager._save_state = AsyncMock()  # type: ignore[method-assign]
+
+    def fake_api(*_args, **kwargs):
+        # Simulate the exclusive lower bound: only days *after* period_from.
+        pf = datetime.fromisoformat(kwargs["period_from"].replace("Z", "+00:00"))
+        pt = datetime.fromisoformat(kwargs["period_to"].replace("Z", "+00:00"))
+        results = []
+        cur = pf + timedelta(days=1)
+        while cur < pt:
+            results.append(
+                {"interval_start": cur.strftime("%Y-%m-%dT%H:%M:%SZ"), "consumption": 10.0}
+            )
+            cur += timedelta(days=1)
+        return {"results": results}
+
+    manager.api.async_get_consumption = AsyncMock(side_effect=fake_api)  # type: ignore[attr-defined]
+    import_mock = AsyncMock()
+    monkeypatch.setattr(
+        backfill_module, "async_import_historical_statistics", import_mock
+    )
+    monkeypatch.setattr(
+        backfill_module.dt_util, "now", lambda: _REF_DT.replace(hour=12)
+    )
+
+    await manager._run_backfill_cycle()
+
+    import_mock.assert_awaited_once()
+    imported = import_mock.await_args.args[3]
+    days = {
+        datetime.fromisoformat(r["interval_start"].replace("Z", "+00:00")).date()
+        for r in imported
+    }
+    # Every day of the chunk is present - crucially its first day.
+    for i in range(4):
+        assert (start + timedelta(days=i)) in days
+
+
 # --- meters_progress attribute tests ---
 
 
