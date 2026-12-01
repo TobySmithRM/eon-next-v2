@@ -56,7 +56,9 @@ def _manager(
     )
     api = SimpleNamespace(accounts=[SimpleNamespace(meters=meters)])
     coordinator = SimpleNamespace(
-        set_statistics_import_enabled=Mock(), async_import_costs=AsyncMock()
+        set_statistics_import_enabled=Mock(),
+        async_import_costs=AsyncMock(),
+        async_reprice_costs=AsyncMock(),
     )
     return EonNextBackfillManager(hass, entry, api, coordinator)
 
@@ -249,13 +251,10 @@ async def test_run_backfill_cycle_advances_cursor_and_imports(monkeypatch) -> No
 
     manager.api.async_get_consumption.assert_awaited_once()
     import_mock.assert_awaited_once()
-    # The chunk is costed from the start of its first local day.
-    manager.coordinator.async_import_costs.assert_awaited_once_with(
-        meter,
-        backfill_module.dt_util.as_utc(
-            backfill_module.dt_util.start_of_local_day(_REF_DATE - timedelta(days=1))
-        ),
-    )
+    # Cost is not priced per chunk; the whole series is repriced once the
+    # meter's history is complete (this chunk reaches yesterday, so done).
+    manager.coordinator.async_import_costs.assert_not_awaited()
+    manager.coordinator.async_reprice_costs.assert_awaited_once_with(meter)
     # Advanced from yesterday to today; done because it reached yesterday.
     assert manager._state["meters"]["m1"]["next_start"] == _REF_DATE_ISO
     assert manager._state["meters"]["m1"]["done"] is True

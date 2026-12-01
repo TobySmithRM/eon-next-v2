@@ -754,13 +754,20 @@ class EonNextBackfillManager:
                         daily_granularity=not half_hourly,
                         supersede_daily_buckets=half_hourly,
                     )
-                    await self.coordinator.async_import_costs(
-                        meter, dt_util.as_utc(dt_util.start_of_local_day(start_date))
-                    )
 
                 meter_state["next_start"] = (end_date + timedelta(days=1)).isoformat()
                 meter_state["done"] = end_date >= yesterday
                 await self._save_state()
+                if meter_state["done"]:
+                    # This meter's history is now complete: price its whole cost
+                    # series in one pass over the now-complete consumption.  We
+                    # deliberately do NOT price per chunk as we go - an
+                    # incremental cost pass only sees the consumption present at
+                    # the time, so it leaves the stretch between the last costed
+                    # region and the live window uncosted (with ~1p boundary
+                    # stubs).  One reprice at completion fills it correctly, and
+                    # fires once (the next cycle skips a done meter).
+                    await self.coordinator.async_reprice_costs(meter)
                 made_progress = True
                 progressed_this_pass = True
                 requests_remaining -= 1
