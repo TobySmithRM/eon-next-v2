@@ -83,7 +83,7 @@ class EonOverviewPage extends LitElement {
   }
 
   private _split(meter: MeterSummary | null): MonthSplit {
-    if (!meter?.serial) return { usage: 0, standing: 0, total: 0, days: 0 }
+    if (!meter?.serial) return { usage: 0, standing: 0, total: 0, days: 0, usageDays: 0 }
     return computeMonthSplit(
       this._history[meter.serial] ?? [],
       meter.unit_rate,
@@ -114,6 +114,12 @@ class EonOverviewPage extends LitElement {
     const monthName = now.toLocaleDateString(locale, { month: 'long' })
     const daysIn = Math.max(elecSplit.days, gasSplit.days, now.getDate())
     const perDay = daysIn > 0 ? round2(total / daysIn) : 0
+    // Project from days that actually have usage (E.ON lags 1-2 days), not
+    // calendar days - else early in a month the run-rate collapses to ~0 and
+    // "vs last month" shows a wild drop. null until there's enough real data.
+    const usageDays = Math.max(elecSplit.usageDays, gasSplit.usageDays)
+    const standingPerDay = (elec?.standing_charge ?? 0) + (gas?.standing_charge ?? 0)
+    const projection = projectMonth(usage, usageDays, standingPerDay, now)
 
     return html`
       <div class="page">
@@ -126,7 +132,7 @@ class EonOverviewPage extends LitElement {
           })}
         </div>
 
-        ${this._renderHero(monthName, total, usage, standing, daysIn, perDay)}
+        ${this._renderHero(monthName, total, usage, standing, daysIn, perDay, projection)}
         ${this._renderFuelCards(elec, elecSplit, gas, gasSplit)}
         ${this._renderTariffAndHealth(elec, gas)}
       </div>
@@ -139,7 +145,8 @@ class EonOverviewPage extends LitElement {
     usage: number,
     standing: number,
     daysIn: number,
-    perDay: number
+    perDay: number,
+    projection: number | null
   ) {
     const usagePct = total > 0 ? (usage / total) * 100 : 0
     const standPct = total > 0 ? (standing / total) * 100 : 0
@@ -158,7 +165,7 @@ class EonOverviewPage extends LitElement {
               <b>${formatPounds(perDay)}</b> a day
             </div>
           </div>
-          ${this._renderProjection(total)}
+          ${this._renderProjection(projection)}
         </div>
 
         <div class="hero-split">
@@ -200,11 +207,22 @@ class EonOverviewPage extends LitElement {
     `
   }
 
-  private _renderProjection(total: number) {
+  private _renderProjection(projection: number | null) {
     if (!this.showProjection) return nothing
-    const now = new Date()
-    const projection = projectMonth(total, now)
 
+    // Too little of this month has real data yet (E.ON's usage lags a day or
+    // two): a projection now would be wildly low, so show a placeholder rather
+    // than a misleading "on track for" / "vs last month".
+    if (projection == null) {
+      return html`
+        <div class="projection">
+          <div class="muted proj-label">On track for</div>
+          <div class="muted proj-collecting">Collecting this month's data…</div>
+        </div>
+      `
+    }
+
+    const now = new Date()
     // Previous-month comparison, only when every meter has last-month data.
     const meters = this.summary?.meters ?? []
     let prevTotal = 0
