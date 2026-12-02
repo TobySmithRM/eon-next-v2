@@ -662,6 +662,13 @@ export interface MonthSplit {
   standing: number
   total: number
   days: number
+  /**
+   * Days this month with *actual* consumption data (not gap-filled). E.ON's
+   * usage lags 1-2 days, so the latest calendar days are often still missing;
+   * the projection divides by this, not calendar days, so a lagged run-rate
+   * isn't dragged toward zero.
+   */
+  usageDays: number
 }
 
 /** Split this calendar month's cost into usage vs standing charge for one meter. */
@@ -679,6 +686,7 @@ export function computeMonthSplit(
   let usage = 0
   let standing = 0
   let days = 0
+  let usageDays = 0
   for (const e of entries) {
     const d = new Date(`${e.date}T00:00:00`)
     if (isNaN(d.getTime())) continue
@@ -686,22 +694,42 @@ export function computeMonthSplit(
       usage += entryUsageCost(e, r)
       standing += stand
       days++
+      if (!e.missing) usageDays++
     }
   }
   return {
     usage: round2(usage),
     standing: round2(standing),
     total: round2(usage + standing),
-    days
+    days,
+    usageDays
   }
 }
 
-/** Straight-line projection of a month's spend from the run-rate so far. */
-export function projectMonth(monthToDate: number, now: Date): number {
-  const daysElapsed = now.getDate()
+/**
+ * Fewer days of real usage than this leaves the month-to-date run-rate too
+ * noisy (or, on day 1-2 with the usual data lag, effectively zero) to project
+ * from - the projection is suppressed until there are at least this many.
+ */
+export const MIN_PROJECTION_DAYS = 3
+
+/**
+ * Straight-line projection of a month's spend. Usage is extrapolated from the
+ * run-rate over days that actually have data (not calendar days - the latest
+ * days usually lag); the standing charge is applied across the whole month.
+ * Returns null when there isn't yet enough real data to project meaningfully.
+ */
+export function projectMonth(
+  monthUsage: number,
+  usageDays: number,
+  standingPerDay: number | null | undefined,
+  now: Date
+): number | null {
+  if (usageDays < MIN_PROJECTION_DAYS) return null
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
-  if (daysElapsed <= 0) return monthToDate
-  return round2((monthToDate / daysElapsed) * daysInMonth)
+  const projectedUsage = (monthUsage / usageDays) * daysInMonth
+  const projectedStanding = Math.max(0, standingPerDay ?? 0) * daysInMonth
+  return round2(projectedUsage + projectedStanding)
 }
 
 export function round2(value: number): number {
