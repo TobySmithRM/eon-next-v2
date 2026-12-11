@@ -652,3 +652,136 @@ class TestImportCosts:
 
         with pytest.raises(EonNextAuthError):
             await coord.async_import_costs(meter, _REF_NOW)
+
+
+class TestGasDailyGranularityCostImport:
+    """Gas meters returning daily granularity must still get costs imported.
+
+    E.ON gas smart meters typically return daily totals, not half-hourly
+    slots.  The coordinator must call async_import_costs even when
+    consumption_granularity == "day" so the live window stays priced
+    after the backfill completes.  Consumption must NOT be imported into
+    external statistics on the daily path (double-count risk).
+    """
+
+    @staticmethod
+    def _make_coordinator() -> EonNextCoordinator:
+        coord = EonNextCoordinator.__new__(EonNextCoordinator)
+        coord.hass = SimpleNamespace()
+        coord.api = SimpleNamespace(accounts=[])
+        coord.prices = SimpleNamespace(
+            async_prices=AsyncMock(return_value=Prices([], []))
+        )
+        coord.include_standing_charge = False
+        coord._costs_repriced = set()
+        coord._cost_warning_logged = set()
+        coord._consumption_probed = set()
+        coord.data = {}
+        return coord
+
+    @pytest.mark.asyncio
+    async def test_gas_daily_granularity_calls_import_costs(self) -> None:
+        """async_import_costs is called for gas meters returning daily data."""
+        daily_entry = {
+            "interval_start": "2025-06-14T00:00:00+00:00",
+            "interval_end": "2025-06-15T00:00:00+00:00",
+            "consumption": 10.0,
+        }
+        gas_meter = SimpleNamespace(
+            serial="GAS01",
+            type="gas",
+            meter_id="mid",
+            supply_point_id="sp-gas",
+            latest_reading=None,
+            latest_reading_date=None,
+            _update=AsyncMock(),
+        )
+        account = SimpleNamespace(
+            account_number="A1",
+            balance=0,
+            meters=[gas_meter],
+            ev_chargers=[],
+        )
+        coord = self._make_coordinator()
+        coord.api = SimpleNamespace(accounts=[account])
+
+        with (
+            patch.object(
+                coord,
+                "_fetch_consumption",
+                return_value=([daily_entry], "day"),
+            ),
+            patch.object(
+                coord,
+                "_fetch_tariff_data",
+                return_value=None,
+            ),
+            patch.object(
+                coord,
+                "_fetch_account_balances",
+                return_value=None,
+            ),
+            patch.object(
+                coord,
+                "async_import_costs",
+                new_callable=AsyncMock,
+            ) as mock_import_costs,
+            patch(
+                "custom_components.eon_next.coordinator.async_import_consumption_statistics",
+                new_callable=AsyncMock,
+            ) as mock_import_consumption,
+        ):
+            await coord._async_update_data()
+
+        mock_import_costs.assert_awaited_once()
+        assert mock_import_costs.call_args.args[0] is gas_meter
+        # Consumption statistics must NOT be imported for daily-granularity data.
+        mock_import_consumption.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_electricity_daily_granularity_does_not_call_import_costs(
+        self,
+    ) -> None:
+        """Electricity meters returning daily data must not trigger cost import.
+
+        Only gas benefits from the daily-granularity cost path; electricity
+        daily data is a live-window fallback and must not price anything until
+        half-hourly data is available.
+        """
+        daily_entry = {
+            "interval_start": "2025-06-14T00:00:00+00:00",
+            "interval_end": "2025-06-15T00:00:00+00:00",
+            "consumption": 10.0,
+        }
+        elec_meter = SimpleNamespace(
+            serial="ELEC01",
+            type="electricity",
+            meter_id="mid",
+            supply_point_id="sp-elec",
+            latest_reading=None,
+            latest_reading_date=None,
+            _update=AsyncMock(),
+        )
+        account = SimpleNamespace(
+            account_number="A1",
+            balance=0,
+            meters=[elec_meter],
+            ev_chargers=[],
+        )
+        coord = self._make_coordinator()
+        coord.api = SimpleNamespace(accounts=[account])
+
+        with (
+            patch.object(coord, "_fetch_consumption", return_value=([daily_entry], "day")),
+            patch.object(coord, "_fetch_tariff_data", return_value=None),
+            patch.object(coord, "_fetch_account_balances", return_value=None),
+            patch.object(coord, "async_import_costs", new_callable=AsyncMock) as mock_import_costs,
+            patch(
+                "custom_components.eon_next.coordinator.async_import_consumption_statistics",
+                new_callable=AsyncMock,
+            ) as mock_import_consumption,
+        ):
+            await coord._async_update_data()
+
+        mock_import_costs.assert_not_awaited()
+        mock_import_consumption.assert_not_awaited()

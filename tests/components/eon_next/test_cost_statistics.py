@@ -95,8 +95,10 @@ def _standing_share(hour: datetime) -> float:
     return 2.4 / _hours_in_local_day(hour)
 
 
-async def _cost_sums(hass: HomeAssistant, meter: str, expect: int) -> list[float]:
-    stat_id = cost_statistic_id_for_meter(meter, "electricity")
+async def _cost_sums(
+    hass: HomeAssistant, meter: str, expect: int, meter_type: str = "electricity"
+) -> list[float]:
+    stat_id = cost_statistic_id_for_meter(meter, meter_type)
     rows: list = []
     for _ in range(50):
         await hass.async_block_till_done()
@@ -313,3 +315,26 @@ async def test_clock_change_days_split_the_charge_into_23_or_25(
     await hass.config.async_set_time_zone("Europe/London")
 
     assert _hours_in_local_day(when) == hours
+
+
+@pytest.mark.asyncio
+async def test_gas_cost_statistic_id_and_values(hass: HomeAssistant) -> None:
+    """Gas meters produce eon_next:gas_<serial>_cost with correct GBP values."""
+    await _ensure_recorder(hass)
+    meter = "GAS-SERIAL-01"
+    await async_import_historical_statistics(
+        hass, meter, "gas", [_entry(_DAY_B, 5.0), _entry(_DAY_A, 2.0)]
+    )
+
+    result = await async_import_cost_statistics(hass, meter, "gas", _PRICES, _NOW)
+
+    assert result is True
+    cost_id = cost_statistic_id_for_meter(meter, "gas")
+    assert cost_id == "eon_next:gas_gas_serial_01_cost"
+    metadata = await get_instance(hass).async_add_executor_job(
+        lambda: get_metadata(hass, statistic_ids={cost_id})
+    )
+    assert next(iter(metadata.values()))[1]["unit_of_measurement"] == "GBP"
+    # 5 kWh at 20p = £1.00, then 2 kWh at 30p = £0.60 cumulative £1.60.
+    sums = await _cost_sums(hass, meter, expect=2, meter_type="gas")
+    assert sums == [pytest.approx(1.0), pytest.approx(1.6)]

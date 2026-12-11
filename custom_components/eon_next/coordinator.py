@@ -171,6 +171,18 @@ class EonNextCoordinator(DataUpdateCoordinator):
                             await self.async_import_costs(
                                 meter, live_window_start()
                             )
+                        elif (
+                            consumption_granularity == "day"
+                            and meter.type == METER_TYPE_GAS
+                        ):
+                            # Gas meters typically return daily totals rather
+                            # than half-hourly slots, so consumption is not
+                            # imported here (the backfill owns that).  Costs
+                            # must still be priced on every poll so the live
+                            # window stays current after the backfill finishes.
+                            await self.async_import_costs(
+                                meter, live_window_start()
+                            )
 
                     tariff = (
                         account_tariffs.get(meter.supply_point_id)
