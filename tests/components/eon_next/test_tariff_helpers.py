@@ -679,3 +679,131 @@ class TestTariffPatternMatching:
 
     def test_unknown_code_has_no_pattern(self) -> None:
         assert get_tariff_pattern("E-TOU-MYSTERY-01") is None
+
+
+# ── SmartFlex bonus slots (Next Drive Smart) ──────────────────
+#
+# Next Drive Smart bills scheduled SmartFlex charging at the off-peak rate
+# even outside the published fixed 00:00-06:00 window, for the whole home.
+# The coordinator merges planned dispatches into meter data under
+# "smart_charging_schedule"; the tariff helpers must layer them over the
+# published schedule for the live rate/off-peak sensors.
+
+_NEXT_DATE_ISO = (_REF_DATE + timedelta(days=1)).date().isoformat()
+_DAY_AFTER_ISO = (_REF_DATE + timedelta(days=2)).date().isoformat()
+
+
+def _at(hour: int, offset_days: int = 0) -> datetime:
+    return (_REF_DATE + timedelta(days=offset_days)).replace(hour=hour)
+
+
+def _smart_slot_meter_data(slot_type: str = "SMART") -> dict[str, Any]:
+    """Next Drive Smart-shaped data: fixed 00:00-06:00 at 6.5p, else 35.36p,
+    plus one planned smart slot today 22:00 -> tomorrow 04:00."""
+    return {
+        "tariff_unit_rate": 0.2093,
+        "tariff_is_tou": True,
+        "tariff_code": "E-TOU-NEXT_DRIVE_SMART_V8_1-L",
+        "tariff_rates_schedule": [
+            _make_schedule_entry(35.36, _ts(6, _PREV_DATE_ISO), _ts(0)),
+            _make_schedule_entry(6.5, _ts(0), _ts(6)),
+            _make_schedule_entry(35.36, _ts(6), _ts(0, _NEXT_DATE_ISO)),
+            _make_schedule_entry(6.5, _ts(0, _NEXT_DATE_ISO), _ts(6, _NEXT_DATE_ISO)),
+            _make_schedule_entry(
+                35.36, _ts(6, _NEXT_DATE_ISO), _ts(0, _DAY_AFTER_ISO)
+            ),
+        ],
+        "smart_charging_schedule": [
+            {"start": _ts(22), "end": _ts(4, _NEXT_DATE_ISO), "type": slot_type},
+        ],
+    }
+
+
+def _patch_utcnow_at(when: datetime):
+    return patch("homeassistant.util.dt.utcnow", return_value=when)
+
+
+class TestSmartChargingBonusSlots:
+    def test_current_rate_off_peak_inside_slot_outside_fixed_window(self) -> None:
+        with _patch_utcnow_at(_at(23)):
+            info = get_current_rate(_smart_slot_meter_data())
+        assert info is not None
+        assert info.rate == pytest.approx(0.065)
+        assert info.is_off_peak is True
+        assert info.valid_from == _ts(22)
+
+    def test_current_rate_peak_before_slot(self) -> None:
+        with _patch_utcnow_at(_at(21)):
+            info = get_current_rate(_smart_slot_meter_data())
+        assert info is not None
+        assert info.rate == pytest.approx(0.3536)
+        assert info.is_off_peak is False
+
+    def test_current_rate_peak_outside_slot_without_schedule_entry(self) -> None:
+        data = _smart_slot_meter_data()
+        data["smart_charging_schedule"] = []
+        with _patch_utcnow_at(_at(23)):
+            info = get_current_rate(data)
+        assert info is not None
+        assert info.rate == pytest.approx(0.3536)
+
+    def test_boost_slot_is_not_off_peak(self) -> None:
+        with _patch_utcnow_at(_at(23)):
+            info = get_current_rate(_smart_slot_meter_data(slot_type="BOOST"))
+        assert info is not None
+        assert info.rate == pytest.approx(0.3536)
+        assert info.is_off_peak is False
+
+    def test_is_off_peak_inside_and_outside_slot(self) -> None:
+        with _patch_utcnow_at(_at(23)):
+            assert is_off_peak(_smart_slot_meter_data()) is True
+        with _patch_utcnow_at(_at(21)):
+            assert is_off_peak(_smart_slot_meter_data()) is False
+
+    def test_metadata_next_transition_is_slot_start_before_slot(self) -> None:
+        with _patch_utcnow_at(_at(21)):
+            meta = get_off_peak_metadata(_smart_slot_meter_data())
+        assert meta["current_rate_name"] == "peak"
+        assert meta["next_transition"] == _ts(22)
+
+    def test_metadata_next_transition_skips_slot_end_inside_fixed_window(self) -> None:
+        # In the slot at 23:00; the slot ends 04:00 but the fixed off-peak
+        # window runs to 06:00, so the effective flip is 06:00 tomorrow.
+        with _patch_utcnow_at(_at(23)):
+            meta = get_off_peak_metadata(_smart_slot_meter_data())
+        assert meta["current_rate_name"] == "off_peak"
+        assert meta["next_transition"] == _ts(6, _NEXT_DATE_ISO)
+
+    def test_next_rate_is_slot_start_before_slot(self) -> None:
+        with _patch_utcnow_at(_at(21)):
+            info = get_next_rate(_smart_slot_meter_data())
+        assert info is not None
+        assert info.rate == pytest.approx(0.065)
+        assert info.is_off_peak is True
+        assert info.valid_from == _ts(22)
+
+    def test_next_rate_inside_slot_is_peak_at_effective_transition(self) -> None:
+        with _patch_utcnow_at(_at(23)):
+            info = get_next_rate(_smart_slot_meter_data())
+        assert info is not None
+        assert info.rate == pytest.approx(0.3536)
+        assert info.is_off_peak is False
+        assert info.valid_from == _ts(6, _NEXT_DATE_ISO)
+
+    def test_previous_rate_inside_slot_is_peak_before_slot(self) -> None:
+        with _patch_utcnow_at(_at(23)):
+            info = get_previous_rate(_smart_slot_meter_data())
+        assert info is not None
+        assert info.rate == pytest.approx(0.3536)
+        assert info.is_off_peak is False
+        assert info.valid_to == _ts(22)
+
+    def test_rate_for_timestamp_inside_slot(self) -> None:
+        data = _smart_slot_meter_data()
+        assert rate_for_timestamp(data, _at(23)) == pytest.approx(0.065)
+        assert rate_for_timestamp(data, _at(21)) == pytest.approx(0.3536)
+
+    def test_off_peak_for_timestamp_inside_slot(self) -> None:
+        data = _smart_slot_meter_data()
+        assert off_peak_for_timestamp(data, _at(23)) is True
+        assert off_peak_for_timestamp(data, _at(21)) is False

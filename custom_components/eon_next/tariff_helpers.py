@@ -28,7 +28,18 @@ def _resolve_rate(
     when_utc: datetime,
     rate_lookup: RateLookup | None,
 ) -> float | None:
-    """Prefer a true-historic rate; fall back to the current-schedule rate."""
+    """Prefer a true-historic rate; fall back to the current-schedule rate.
+
+    A planned smart-charging slot covering *when_utc* outranks the historic
+    published lookup: the lookup only knows published windows, while the
+    slot is billed at the off-peak tier by definition.
+    """
+    if _smart_slot_at(meter_data, when_utc) is not None:
+        off_pence = _smart_off_peak_rate_pence(
+            meter_data.get("tariff_rates_schedule") or []
+        )
+        if off_pence is not None:
+            return _pence_to_pounds(off_pence)
     if rate_lookup is not None:
         rate = rate_lookup(when_utc)
         if rate is not None:
@@ -211,6 +222,157 @@ def _is_off_peak_rate(
     return current_pence <= ordered[idx] + _RATE_MATCH_TOLERANCE_PENCE
 
 
+def _smart_charging_slots(meter_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Planned SmartFlex dispatch slots merged into meter data by the coordinator.
+
+    Some tariffs (E.ON Next Drive Smart) bill *scheduled* SmartFlex charging
+    at the off-peak rate even outside the published fixed off-peak window -
+    the whole home benefits during those "bonus" slots.  The published rate
+    schedule alone knows nothing about them, so the coordinator copies each
+    account's planned dispatches into its electricity meters under
+    ``smart_charging_schedule`` and the rate helpers below layer them on top
+    of the published schedule.  Slots explicitly typed as a manual boost are
+    excluded (boost charging is billed at the peak rate); a missing type is
+    treated as smart because ``flexPlannedDispatches`` only returns planned
+    dispatches.
+    """
+    slots: list[dict[str, Any]] = []
+    for slot in meter_data.get("smart_charging_schedule") or []:
+        if not isinstance(slot, dict):
+            continue
+        slot_type = str(slot.get("type") or "SMART").upper()
+        if slot_type in ("BOOST", "MANUAL"):
+            continue
+        if _parse_dt(slot.get("start")) is None or _parse_dt(slot.get("end")) is None:
+            continue
+        slots.append(slot)
+    return slots
+
+
+def _smart_slot_at(
+    meter_data: dict[str, Any], when_utc: datetime
+) -> dict[str, Any] | None:
+    """Return the planned smart-charging slot covering *when_utc*, if any."""
+    when = dt_util.as_utc(when_utc)
+    for slot in _smart_charging_slots(meter_data):
+        start = _parse_dt(slot.get("start"))
+        end = _parse_dt(slot.get("end"))
+        if start is not None and end is not None and start <= when < end:
+            return slot
+    return None
+
+
+def _smart_off_peak_rate_pence(schedule: list[dict[str, Any]]) -> float | None:
+    """Cheapest published tier (pence/kWh) - the rate a smart slot bills at."""
+    distinct = _distinct_rates_pence(schedule)
+    return distinct[0] if len(distinct) >= 2 else None
+
+
+def _effective_is_off_peak_at(
+    meter_data: dict[str, Any], when_utc: datetime
+) -> bool | None:
+    """Effective off-peak status at an arbitrary instant, for transition search.
+
+    A planned smart-charging slot counts as off-peak regardless of the
+    published window; otherwise the published schedule window (falling back
+    to the tariff pattern by local time-of-day) decides.
+    """
+    when = dt_util.as_utc(when_utc)
+    if _smart_slot_at(meter_data, when) is not None and _smart_off_peak_rate_pence(
+        meter_data.get("tariff_rates_schedule") or []
+    ) is not None:
+        return True
+    schedule = meter_data.get("tariff_rates_schedule") or []
+    if schedule and _schedule_has_time_windows(schedule):
+        window = _find_current_window(schedule, when)
+        if window is not None:
+            try:
+                val: float | None = float(window["value"])
+            except (TypeError, ValueError, KeyError):
+                val = None
+            result = _is_off_peak_rate(val, schedule)
+            if result is not None:
+                return result
+    pattern = get_tariff_pattern(meter_data.get("tariff_code"))
+    if pattern and pattern.windows:
+        return _time_in_off_peak_windows(dt_util.as_local(when).time(), pattern.windows)
+    return None
+
+
+def _next_effective_transition(
+    meter_data: dict[str, Any], now_utc: datetime
+) -> str | None:
+    """ISO string of the next instant where effective off-peak status flips.
+
+    Candidates are every future published-schedule boundary and smart-slot
+    boundary (plus the next pattern boundary when falling back to a tariff
+    pattern).  Walking them in order matters: a smart slot that ends inside
+    the fixed off-peak window does not flip the effective rate, so the first
+    boundary whose status actually differs from *now* wins.  Returns ``None``
+    when no flipping boundary can be determined.
+    """
+    now = dt_util.as_utc(now_utc)
+    current = _effective_is_off_peak_at(meter_data, now)
+    if current is None:
+        return None
+    candidates: list[tuple[datetime, str]] = []
+    schedule = meter_data.get("tariff_rates_schedule") or []
+    for entry in schedule:
+        for key in ("validFrom", "validTo"):
+            raw = entry.get(key)
+            parsed = _parse_dt(raw)
+            if parsed is not None and parsed > now and isinstance(raw, str):
+                candidates.append((parsed, raw))
+    for slot in _smart_charging_slots(meter_data):
+        for key in ("start", "end"):
+            raw = slot.get(key)
+            parsed = _parse_dt(raw)
+            if parsed is not None and parsed > now and isinstance(raw, str):
+                candidates.append((parsed, raw))
+    pattern = get_tariff_pattern(meter_data.get("tariff_code"))
+    if pattern and pattern.windows:
+        next_dt = _next_transition_dt(dt_util.as_local(now), pattern.windows)
+        if next_dt is not None and next_dt > now:
+            candidates.append((dt_util.as_utc(next_dt), next_dt.isoformat()))
+    for when, raw in sorted(candidates, key=lambda c: c[0]):
+        if _effective_is_off_peak_at(meter_data, when) not in (None, current):
+            return raw
+    return None
+
+
+def _apply_upcoming_smart_slot(
+    meter_data: dict[str, Any], result: dict[str, Any], now_utc: datetime
+) -> dict[str, Any]:
+    """Pull ``next_transition`` earlier to an upcoming smart-slot start.
+
+    When not currently in a slot, the next effective flip may be a planned
+    dispatch starting before the next published boundary (e.g. a 22:00 bonus
+    slot ahead of a midnight off-peak window).  The boundary-refresh mixin
+    schedules its wake-up from this timestamp, so it must name the slot
+    start - otherwise rate sensors lag the slot by up to a coordinator poll.
+    Only a slot whose start actually flips the effective status counts.
+    """
+    if not result or _smart_off_peak_rate_pence(
+        meter_data.get("tariff_rates_schedule") or []
+    ) is None:
+        return result
+    now = dt_util.as_utc(now_utc)
+    current = result.get("current_rate_name") == "off_peak"
+    existing = _parse_dt(result.get("next_transition"))
+    for slot in sorted(
+        _smart_charging_slots(meter_data), key=lambda s: str(s.get("start"))
+    ):
+        start = _parse_dt(slot.get("start"))
+        if start is None or start <= now:
+            continue
+        if _effective_is_off_peak_at(meter_data, start) in (None, current):
+            continue
+        if existing is None or start < existing:
+            result = {**result, "next_transition": slot.get("start")}
+        break
+    return result
+
+
 def _time_in_off_peak_windows(
     local_time: time,
     windows: list[TariffRateWindow],
@@ -284,6 +446,42 @@ def get_previous_rate(meter_data: dict[str, Any]) -> RateInfo | None:
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
     now_utc = dt_util.utcnow()
+
+    # Inside a planned smart-charging slot the effective rate is the
+    # off-peak tier even when the published window is peak; the most recent
+    # differing rate is then the peak tier before the slot started.
+    slot = _smart_slot_at(meter_data, now_utc)
+    if slot is not None:
+        distinct = _distinct_rates_pence(schedule)
+        if len(distinct) >= 2:
+            return RateInfo(
+                rate=_pence_to_pounds(distinct[-1]),
+                valid_to=slot.get("start"),
+                is_off_peak=False,
+            )
+
+    # A smart slot that ended during the current published window is the
+    # most recent effective rate change (back to the off-peak tier then).
+    if schedule and _schedule_has_time_windows(schedule):
+        current_window = _find_current_window(schedule, now_utc)
+        if current_window is not None:
+            window_start = _parse_dt(current_window.get("validFrom"))
+            ended = [
+                s
+                for s in _smart_charging_slots(meter_data)
+                if (end := _parse_dt(s.get("end"))) is not None
+                and end <= now_utc
+                and (window_start is None or end >= window_start)
+            ]
+            if ended:
+                latest = max(ended, key=lambda s: str(s.get("end")))
+                off_pence = _smart_off_peak_rate_pence(schedule)
+                if off_pence is not None:
+                    return RateInfo(
+                        rate=_pence_to_pounds(off_pence),
+                        valid_to=latest.get("end"),
+                        is_off_peak=True,
+                    )
 
     # Strategy 1: API schedule with time windows
     if schedule and _schedule_has_time_windows(schedule):
@@ -361,6 +559,40 @@ def get_next_rate(meter_data: dict[str, Any]) -> RateInfo | None:
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
     now_utc = dt_util.utcnow()
+
+    # Inside a planned smart-charging slot the next differing rate is the
+    # peak tier when the slot ends (unless a published off-peak window has
+    # by then begun, in which case the published strategies below apply).
+    slot = _smart_slot_at(meter_data, now_utc)
+    if slot is not None:
+        distinct = _distinct_rates_pence(schedule)
+        if len(distinct) >= 2:
+            return RateInfo(
+                rate=_pence_to_pounds(distinct[-1]),
+                # The differing (peak) rate starts at the next *effective*
+                # transition - a slot ending inside the fixed off-peak
+                # window does not flip the rate, so this may be later than
+                # the slot end.
+                valid_from=(
+                    _next_effective_transition(meter_data, now_utc) or slot.get("end")
+                ),
+                is_off_peak=False,
+            )
+
+    # Not in a slot yet: a planned slot starting before the next published
+    # rate change is the next effective change (off-peak tier from its start).
+    upcoming = _next_effective_transition(meter_data, now_utc)
+    if upcoming is not None:
+        for upcoming_slot in _smart_charging_slots(meter_data):
+            if upcoming_slot.get("start") == upcoming:
+                off_pence = _smart_off_peak_rate_pence(schedule)
+                if off_pence is not None:
+                    return RateInfo(
+                        rate=_pence_to_pounds(off_pence),
+                        valid_from=upcoming,
+                        valid_to=upcoming_slot.get("end"),
+                        is_off_peak=True,
+                    )
 
     # Strategy 1: API schedule with time windows
     if schedule and _schedule_has_time_windows(schedule):
@@ -441,6 +673,19 @@ def get_current_rate(meter_data: dict[str, Any]) -> RateInfo | None:
     tariff_code = meter_data.get("tariff_code")
     now_utc = dt_util.utcnow()
 
+    # Strategy 0: a planned smart-charging slot bills at the off-peak tier
+    # even outside the published fixed window (Next Drive Smart bonus slots).
+    slot = _smart_slot_at(meter_data, now_utc)
+    if slot is not None:
+        off_pence = _smart_off_peak_rate_pence(schedule)
+        if off_pence is not None:
+            return RateInfo(
+                rate=_pence_to_pounds(off_pence),
+                valid_from=slot.get("start"),
+                valid_to=slot.get("end"),
+                is_off_peak=True,
+            )
+
     # Strategy 1: API schedule with time windows.
     if schedule and _schedule_has_time_windows(schedule):
         current = _find_current_window(schedule, now_utc)
@@ -498,6 +743,16 @@ def rate_for_timestamp(
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
 
+    # Strategy 0: a planned smart-charging slot covering this instant bills
+    # at the off-peak tier.  Slots are absolute datetimes, so this only ever
+    # matches instants inside a dispatch the API still returns; historic
+    # bonus slots the API no longer lists fall through to the published
+    # schedule (see README limitation).
+    if _smart_slot_at(meter_data, when_utc) is not None:
+        off_pence = _smart_off_peak_rate_pence(schedule)
+        if off_pence is not None:
+            return _pence_to_pounds(off_pence)
+
     # Strategy 1: a schedule window that actually covers this instant.
     if schedule and _schedule_has_time_windows(schedule):
         window = _find_current_window(schedule, when_utc)
@@ -546,6 +801,12 @@ def off_peak_for_timestamp(
 
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
+
+    # Strategy 0: a planned smart-charging slot counts as off-peak.
+    if _smart_slot_at(meter_data, when_utc) is not None and (
+        _smart_off_peak_rate_pence(schedule) is not None
+    ):
+        return True
 
     # Strategy 1: a schedule window that actually covers this instant.
     if schedule and _schedule_has_time_windows(schedule):
@@ -761,6 +1022,12 @@ def is_off_peak(meter_data: dict[str, Any]) -> bool | None:
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
 
+    # A planned smart-charging slot is off-peak regardless of the published window.
+    if _smart_slot_at(meter_data, dt_util.utcnow()) is not None and (
+        _smart_off_peak_rate_pence(schedule) is not None
+    ):
+        return True
+
     # API schedule with time windows
     if schedule and _schedule_has_time_windows(schedule):
         now_utc = dt_util.utcnow()
@@ -794,9 +1061,20 @@ def get_off_peak_metadata(
     schedule = meter_data.get("tariff_rates_schedule") or []
     tariff_code = meter_data.get("tariff_code")
 
+    # Inside a planned smart-charging slot: off-peak, with the next
+    # *effective* transition (a slot ending inside the fixed off-peak
+    # window does not flip the rate, so the search walks all boundaries).
+    now_utc = dt_util.utcnow()
+    slot = _smart_slot_at(meter_data, now_utc)
+    if slot is not None and _smart_off_peak_rate_pence(schedule) is not None:
+        result["current_rate_name"] = "off_peak"
+        result["next_transition"] = (
+            _next_effective_transition(meter_data, now_utc) or slot.get("end")
+        )
+        return result
+
     # API schedule with time windows
     if schedule and _schedule_has_time_windows(schedule):
-        now_utc = dt_util.utcnow()
         current = _find_current_window(schedule, now_utc)
         if current is not None:
             try:
@@ -806,7 +1084,7 @@ def get_off_peak_metadata(
             is_off = bool(_is_off_peak_rate(cur_val, schedule))
             result["current_rate_name"] = "off_peak" if is_off else "peak"
             result["next_transition"] = current.get("validTo")
-            return result
+            return _apply_upcoming_smart_slot(meter_data, result, now_utc)
         # No window covers "now" (stale/gapped schedule) - fall through to the
         # pattern registry, matching is_off_peak/get_current_rate so the
         # boundary-refresh mixin still gets a next_transition to schedule on.
@@ -822,7 +1100,7 @@ def get_off_peak_metadata(
         if next_dt is not None:
             result["next_transition"] = next_dt.isoformat()
 
-    return result
+    return _apply_upcoming_smart_slot(meter_data, result, now_utc)
 
 
 def build_day_rates(meter_data: dict[str, Any]) -> list[dict[str, Any]]:

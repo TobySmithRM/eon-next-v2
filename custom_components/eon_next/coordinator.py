@@ -112,6 +112,12 @@ class EonNextCoordinator(DataUpdateCoordinator):
                         "tariff_valid_to": None,
                         "tariff_rates_schedule": None,
                         "tariff_is_tou": False,
+                        # Planned SmartFlex dispatch slots for this account,
+                        # merged in after the EV update below.  Tariffs like
+                        # Next Drive Smart bill scheduled charging (and the
+                        # whole home) at the off-peak rate during these
+                        # slots, outside the published fixed window.
+                        "smart_charging_schedule": [],
                     }
 
                     if (
@@ -385,6 +391,29 @@ class EonNextCoordinator(DataUpdateCoordinator):
                     _LOGGER.debug("Unexpected EV update error for %s: %s", charger.serial, err)
                     if self.data and charger_key in self.data:
                         data[charger_key] = self.data[charger_key]
+
+            # Layer this account's planned SmartFlex dispatches onto its
+            # electricity meters so the tariff helpers can bill scheduled
+            # charging at the off-peak rate outside the published fixed
+            # window (Next Drive Smart "bonus slots").  Retained charger
+            # entries from a failed EV fetch keep their last-good slots.
+            smart_slots: list[dict[str, Any]] = []
+            seen_slots: set[tuple[Any, Any]] = set()
+            for charger in account.ev_chargers:
+                charger_data = data.get(ev_data_key(charger.device_id))
+                if not charger_data or charger_data.get("type") != "ev_charger":
+                    continue
+                for slot in charger_data.get("schedule") or []:
+                    key = (slot.get("start"), slot.get("end"))
+                    if key not in seen_slots:
+                        seen_slots.add(key)
+                        smart_slots.append(slot)
+            if smart_slots:
+                for meter in account.meters:
+                    if meter.type == METER_TYPE_GAS:
+                        continue
+                    if meter.serial in data:
+                        data[meter.serial]["smart_charging_schedule"] = smart_slots
 
         if not data and errors:
             raise UpdateFailed(f"Failed to fetch any data: {'; '.join(errors)}")
