@@ -113,6 +113,33 @@ When SmartFlex devices are available: smart‑charging schedule status, next cha
 - Transient connectivity failures during login defer setup instead of invalidating stored credentials.
 - Auth/login GraphQL requests retry once over IPv4 after connector‑level network‑unreachable failures.
 
+## Energy Dashboard setup
+
+Configure the Energy Dashboard under **Settings → Energy**. Each meter has two statistics to wire up.
+
+### Which statistics to use
+
+| Fuel | Field | Statistic ID |
+|---|---|---|
+| Electricity | Electricity consumption | `eon_next:electricity_<serial>_consumption` |
+| Electricity | Cost | `eon_next:electricity_<serial>_cost` |
+| Gas | Gas consumption | `eon_next:gas_<serial>_consumption` |
+| Gas | Cost | `eon_next:gas_<serial>_cost` |
+
+Replace `<serial>` with your meter's serial number. You can find it on any sensor entity — for example `sensor.23j0002846_current_unit_rate` → serial is `23j0002846`.
+
+Use the **`_cost` external statistic** for the cost field, not the `sensor.<serial>_gas_kwh_cost` cost-tracker entity. The statistic is priced from E.ON's published rate history so it handles rate changes correctly and stays monotonically increasing, while the cost-tracker sensor resets monthly and can produce negative readings in the Energy Dashboard.
+
+### After a fresh install or an update that adds new statistics
+
+HA loads its list of available statistics at startup. A statistic written for the first time **after** a restart — for example the gas cost statistic added in v2.7.0 — won't appear in the Energy Dashboard selector until the next restart:
+
+1. Install the update (or complete a fresh install) and restart HA.
+2. Wait for the first coordinator poll (~30 minutes) — this writes the new statistics to the recorder.
+3. **Restart HA a second time.** The new statistics now appear in the **Cost** dropdown in the Energy Dashboard.
+
+This two-restart sequence is only needed once per new statistic. On all subsequent restarts the statistics are already in the recorder and appear in the selector immediately.
+
 ## Lovelace cards
 
 Alongside the sidebar dashboard, the integration ships embeddable Lovelace cards for custom dashboards:
