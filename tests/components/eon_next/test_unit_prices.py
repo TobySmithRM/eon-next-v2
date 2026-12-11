@@ -113,6 +113,27 @@ def test_rates_without_a_payment_method_apply_to_everyone() -> None:
     assert [p.price for p in periods] == [0.25]
 
 
+def test_rates_with_null_valid_from_cover_the_whole_agreement() -> None:
+    # E.ON gas tariffs (e.g. G-1R-NEXT_DRIVE_FIXED_GAS_V24-H) return rates
+    # with valid_from=null and valid_to=null — the rate has always applied.
+    # It should be priced over the full agreement period rather than skipped.
+    gas_tariff = "G-1R-NEXT_DRIVE_FIXED_GAS_V24-H"
+    gas_rate = {"valid_from": None, "valid_to": None, "value_inc_vat": 6.9678, "payment_method": None}
+    agr_start = _utc(2026, 7, 1, 23)
+    agreement = {
+        "validFrom": "2026-07-01T23:00:00Z",
+        "validTo": None,
+        "tariff": {"tariffCode": gas_tariff, "unitRate": 0.069678},
+    }
+
+    prices = build_prices([agreement], {gas_tariff: [gas_rate]}, {}, _NOW)
+
+    assert len(prices.unit) == 1
+    assert prices.unit[0].start == agr_start
+    assert prices.unit[0].end is None
+    assert prices.unit[0].price == pytest.approx(0.069678, rel=1e-5)
+
+
 def test_standing_charges_use_the_same_payment_method() -> None:
     prices = build_prices(
         [_agreement("2023-03-31T23:00:00+00:00", None)],

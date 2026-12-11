@@ -158,9 +158,7 @@ def _periods(
         for rate in rates:
             if rate.get("payment_method") not in (method, None):
                 continue
-            start = _parse(rate.get("valid_from"))
-            if start is None:
-                continue
+            start = _parse(rate.get("valid_from")) or agreed_from
             end = _parse(rate.get("valid_to"))
             start = max(start, agreed_from)
             if agreed_to is not None:

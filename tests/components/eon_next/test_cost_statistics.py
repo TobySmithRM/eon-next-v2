@@ -331,10 +331,12 @@ async def test_gas_cost_statistic_id_and_values(hass: HomeAssistant) -> None:
     assert result is True
     cost_id = cost_statistic_id_for_meter(meter, "gas")
     assert cost_id == "eon_next:gas_gas_serial_01_cost"
+    # 5 kWh at 20p = £1.00, then 2 kWh at 30p = £0.60 cumulative £1.60.
+    # Wait via _cost_sums (which retries) before reading metadata, so the
+    # recorder has flushed by the time we call get_metadata.
+    sums = await _cost_sums(hass, meter, expect=2, meter_type="gas")
+    assert sums == [pytest.approx(1.0), pytest.approx(1.6)]
     metadata = await get_instance(hass).async_add_executor_job(
         lambda: get_metadata(hass, statistic_ids={cost_id})
     )
     assert next(iter(metadata.values()))[1]["unit_of_measurement"] == "GBP"
-    # 5 kWh at 20p = £1.00, then 2 kWh at 30p = £0.60 cumulative £1.60.
-    sums = await _cost_sums(hass, meter, expect=2, meter_type="gas")
-    assert sums == [pytest.approx(1.0), pytest.approx(1.6)]
