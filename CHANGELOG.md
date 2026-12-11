@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 This project is a fork of [monsagri/eon-next-v2](https://github.com/monsagri/eon-next-v2/) which it itself a fork of [madmachinations/eon-next-v2](https://github.com/madmachinations/eon-next-v2). Much appreciation to those who worked on all of this before us.
 
+## [2.7.0](https://github.com/TobySmithRM/eon-next-v2/compare/v2.6.0...v2.7.0) (2026-12-11)
+
+
+### Features
+
+* **statistics:** add gas cost statistic (parity with electricity) ([793763b](https://github.com/TobySmithRM/eon-next-v2/commit/793763be190db0a4bf60a1bd7bfe47a45592ae8e)), closes [#61](https://github.com/TobySmithRM/eon-next-v2/issues/61)
+
+
+### Bug Fixes
+
+* **prices:** treat null valid_from as agreement start in _periods ([71c6673](https://github.com/TobySmithRM/eon-next-v2/commit/71c667313e5ce67fef53f49dee70cfa7fa98ac10))
+
 ## [2.6.0](https://github.com/TobySmithRM/eon-next-v2/compare/v2.5.0...v2.6.0) (2026-12-02)
 
 
