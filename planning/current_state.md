@@ -80,10 +80,11 @@ Gas meters add:
 - Consumption retrieval: REST first, GraphQL fallback (`consumptionDataByMpxn`) when needed
 - Cost data: GraphQL `consumptionDataByMpxn` for standing charge and total cost
 - Tariff data: GraphQL `getAccountAgreements` for active tariff agreements per meter point
+- Multi-rate tariffs (day/night, three-rate, four-rate EV): each rate is exposed on the Current Tariff sensor; a current unit rate is set only when all rates match
 - EV schedules: SmartFlex planned dispatch query (`flexPlannedDispatches`)
 - Historical backfill: configurable, resumable, throttled statistics import
 - External statistics import for Energy Dashboard
-- Cost statistics for the Energy Dashboard, pricing each hour at the unit rate in force then (public products API rates for the account's tariff and payment method; single-rate and single-register time-of-use tariffs - two-register Economy-7 not yet supported), optionally including standing charges spread across every hour
+- Cost statistics for the Energy Dashboard, pricing each hour at the unit rate in force then (public products API rates for the account's tariff and payment method; single-rate, single-register time-of-use and flat two-register tariffs - Economy-7 with different day and night prices not yet costed), optionally including standing charges spread across every hour
 - Resilience: reuses previous coordinator data on transient update failures
 - Resilience: raises re-auth when auth failure is detected
 

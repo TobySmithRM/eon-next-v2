@@ -351,3 +351,48 @@ async def test_async_get_tariff_data_returns_none_when_no_active_agreements() ->
     )
     result = await api.async_get_tariff_data("A-123")
     assert result is None
+
+
+@pytest.mark.parametrize(
+    ("typename", "rates", "unit_rate"),
+    [
+        ("DayNightTariff", {"dayRate": 20.668, "nightRate": 20.668}, 20.668),
+        ("DayNightTariff", {"dayRate": 27.219, "nightRate": 11.399}, None),
+        ("DayNightTariff", {"dayRate": 27.219, "nightRate": None}, None),
+        (
+            "ThreeRateTariff",
+            {"dayRate": 30.0, "nightRate": 12.0, "offPeakRate": 8.0},
+            None,
+        ),
+        (
+            "FourRateEvTariff",
+            {
+                "dayRate": 30.0,
+                "nightRate": 12.0,
+                "evDevicePeakRate": 30.0,
+                "evDeviceOffPeakRate": 7.0,
+            },
+            None,
+        ),
+    ],
+)
+def test_multi_rate_tariffs_have_a_unit_rate_only_when_all_rates_match(
+    typename: str, rates: dict[str, float | None], unit_rate: float | None
+) -> None:
+    tariff = {
+        "__typename": typename,
+        "tariffCode": "E-2R-TEST-A",
+        "standingCharge": 51.378,
+        **rates,
+    }
+
+    result = EonNext._find_active_agreement(
+        [{"validFrom": _LAST_YEAR, "validTo": None, "tariff": tariff}], _TODAY
+    )
+
+    assert result is not None
+    assert result["unit_rate"] == unit_rate
+    assert result["standing_charge"] == 51.378
+    assert result["day_rate"] == rates["dayRate"]
+    assert result["night_rate"] == rates["nightRate"]
+    assert result["tariff_is_tou"] is False

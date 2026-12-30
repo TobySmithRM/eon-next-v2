@@ -16,6 +16,7 @@ from .eonnext import (
     EonNextAuthError,
     GasMeter,
     METER_TYPE_GAS,
+    MULTI_RATE_FIELDS,
     redact_secrets,
 )
 from .const import LIVE_PAGE_SIZE
@@ -112,6 +113,7 @@ class EonNextCoordinator(DataUpdateCoordinator):
                         "tariff_valid_to": None,
                         "tariff_rates_schedule": None,
                         "tariff_is_tou": False,
+                        **{f"tariff_{k}": None for k in MULTI_RATE_FIELDS.values()},
                     }
 
                     if (
@@ -207,6 +209,10 @@ class EonNextCoordinator(DataUpdateCoordinator):
                         meter_data["tariff_is_tou"] = tariff.get(
                             "tariff_is_tou", False
                         )
+                        for rate_key in MULTI_RATE_FIELDS.values():
+                            meter_data[f"tariff_{rate_key}"] = self._pence_to_pounds(
+                                tariff.get(rate_key)
+                            )
                     else:
                         # Retain previous tariff values on transient failures.
                         prev = self.data.get(meter_key, {}) if self.data else {}
@@ -221,6 +227,7 @@ class EonNextCoordinator(DataUpdateCoordinator):
                                 "tariff_valid_to",
                                 "tariff_rates_schedule",
                                 "tariff_is_tou",
+                                *(f"tariff_{k}" for k in MULTI_RATE_FIELDS.values()),
                             ):
                                 meter_data[key] = prev.get(key)
                             _LOGGER.debug(

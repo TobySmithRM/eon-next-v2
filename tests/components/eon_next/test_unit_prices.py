@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.eon_next.eonnext import (
+    DAY_UNIT_RATES,
+    NIGHT_UNIT_RATES,
     STANDING_CHARGES,
     UNIT_RATES,
     EonNextApiError,
@@ -76,6 +78,7 @@ def _agreement(start: str, end: str | None, code: str = _TARIFF, rate=26.595) ->
         ("G-1R-VAR-22-11-01-C", "VAR-22-11-01"),
         ("E-TOU-NEXT_DRIVE_FIXED_V24-H", "NEXT_DRIVE_FIXED_V24"),
         ("E-2R-SAINSBURYS_STANDARD-C", None),
+        ("E-FLAT2R-NEXT_SECURE_FIXED_12M_V69-A", "NEXT_SECURE_FIXED_12M_V69"),
         ("nonsense", None),
     ],
 )
@@ -331,3 +334,36 @@ async def test_an_outage_never_gives_a_partial_price_list() -> None:
     api = _api(async_get_tariff_rates=AsyncMock(side_effect=tariff_rates))
 
     assert await PriceHistory(api).async_prices(_meter()) == Prices([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("night_price", "priced"), [(26.595, [0.26595]), (11.399, [])]
+)
+async def test_flat_two_register_tariffs_are_priced_while_both_rates_match(
+    night_price: float, priced: list[float]
+) -> None:
+    code = "E-FLAT2R-NEXT_SECURE_FIXED_12M_V69-A"
+    start = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    by_kind = {
+        DAY_UNIT_RATES: [_rate(start, None, 26.595, "DIRECT_DEBIT")],
+        NIGHT_UNIT_RATES: [_rate(start, None, night_price, "DIRECT_DEBIT")],
+        STANDING_CHARGES: _STANDING,
+    }
+
+    async def tariff_rates(_code: str, kind: str) -> list[dict]:
+        return by_kind[kind]
+
+    agreement = {
+        "validFrom": start,
+        "validTo": None,
+        "tariff": {"tariffCode": code, "dayRate": 26.595, "nightRate": 26.595},
+    }
+    api = _api(
+        async_get_tariff_agreements=AsyncMock(return_value={"MPAN": [agreement]}),
+        async_get_tariff_rates=AsyncMock(side_effect=tariff_rates),
+    )
+
+    prices = await PriceHistory(api).async_prices(_meter())
+
+    assert [period.price for period in prices.unit] == priced
