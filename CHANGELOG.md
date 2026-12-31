@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This project is a fork of [monsagri/eon-next-v2](https://github.com/monsagri/eon-next-v2/) which it itself a fork of [madmachinations/eon-next-v2](https://github.com/madmachinations/eon-next-v2). Much appreciation to those who worked on all of this before us.
 
+## [2.7.2](https://github.com/TobySmithRM/eon-next-v2/compare/v2.7.1...v2.7.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **tariffs:** load rates for day/night and multi-rate tariffs ([#70](https://github.com/TobySmithRM/eon-next-v2/issues/70)) ([a1ca471](https://github.com/TobySmithRM/eon-next-v2/commit/a1ca4711437cfe2562f829ba9a80978ffc96db7a)), closes [#69](https://github.com/TobySmithRM/eon-next-v2/issues/69)
+
 ## [Unreleased]
 
 ### Bug Fixes
