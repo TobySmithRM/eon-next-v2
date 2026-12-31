@@ -2,3 +2,6 @@ basedpyright
 pytest
 pytest-asyncio
 pytest-homeassistant-custom-component>=0.13.317
+# habluetooth 10 drops the `recover_adapter` import that the Home Assistant
+# test plugin patches, which errors every test. Remove once the plugin copes.
+habluetooth<10
