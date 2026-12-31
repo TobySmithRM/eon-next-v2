@@ -19,7 +19,12 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import ev_data_key
 from .cost_tracker import EonNextCostTrackerManager
-from .eonnext import METER_TYPE_ELECTRIC, METER_TYPE_GAS, ElectricityMeter
+from .eonnext import (
+    METER_TYPE_ELECTRIC,
+    METER_TYPE_GAS,
+    MULTI_RATE_FIELDS,
+    ElectricityMeter,
+)
 from .models import EonNextConfigEntry
 from .tariff_entity import TariffBoundaryRefreshMixin
 from .tariff_helpers import (
@@ -427,6 +432,7 @@ class CurrentTariffSensor(EonNextSensorBase):
             "tariff_standing_charge",
             "tariff_valid_from",
             "tariff_valid_to",
+            *(f"tariff_{k}" for k in MULTI_RATE_FIELDS.values()),
         ):
             val = data.get(key)
             if val is not None and val != "":

@@ -61,7 +61,18 @@ METER_TYPE_UNKNOWN = "unknown"
 
 # Price lists in the public products API.
 UNIT_RATES = "standard-unit-rates"
+DAY_UNIT_RATES = "day-unit-rates"
+NIGHT_UNIT_RATES = "night-unit-rates"
 STANDING_CHARGES = "standing-charges"
+
+# Rate fields of the multi-rate electricity tariffs, mapped to our data keys.
+MULTI_RATE_FIELDS = {
+    "dayRate": "day_rate",
+    "nightRate": "night_rate",
+    "offPeakRate": "off_peak_rate",
+    "evDevicePeakRate": "ev_peak_rate",
+    "evDeviceOffPeakRate": "ev_off_peak_rate",
+}
 
 
 def gas_m3_to_kwh(
@@ -119,14 +130,28 @@ query getAccountAgreements($accountNumber: String!) {
             displayName
             fullName
             tariffCode
+            standingCharge
           }
           ... on StandardTariff {
             unitRate
-            standingCharge
           }
           ... on PrepayTariff {
             unitRate
-            standingCharge
+          }
+          ... on DayNightTariff {
+            dayRate
+            nightRate
+          }
+          ... on ThreeRateTariff {
+            dayRate
+            nightRate
+            offPeakRate
+          }
+          ... on FourRateEvTariff {
+            dayRate
+            nightRate
+            evDevicePeakRate
+            evDeviceOffPeakRate
           }
           ... on HalfHourlyTariff {
             unitRates {
@@ -134,7 +159,6 @@ query getAccountAgreements($accountNumber: String!) {
               validFrom
               validTo
             }
-            standingCharge
           }
         }
       }
@@ -162,6 +186,21 @@ query getAccountAgreements($accountNumber: String!) {
   }
 }
 """
+
+
+def flat_unit_rate(tariff: dict[str, Any]) -> Any:
+    """Return the tariff's single unit rate (pence), else None.
+
+    Multi-rate tariffs can charge the same price on every register (E.ON's
+    ``E-FLAT2R`` codes), in which case that price applies at any time.
+    """
+    unit_rate = tariff.get("unitRate")
+    if unit_rate is not None:
+        return unit_rate
+    rates = [tariff[field] for field in MULTI_RATE_FIELDS if field in tariff]
+    if not rates or None in rates or len(set(rates)) != 1:
+        return None
+    return rates[0]
 
 
 # The same query including past agreements, for pricing historic consumption.
@@ -924,7 +963,7 @@ class EonNext:
             if not isinstance(tariff, dict):
                 continue
 
-            unit_rate = tariff.get("unitRate")
+            unit_rate = flat_unit_rate(tariff)
             unit_rates_schedule: list[dict[str, Any]] | None = None
             tariff_is_tou = False
 
@@ -973,6 +1012,7 @@ class EonNext:
                 "valid_to": valid_to,
                 "unit_rates_schedule": unit_rates_schedule,
                 "tariff_is_tou": tariff_is_tou,
+                **{key: tariff.get(field) for field, key in MULTI_RATE_FIELDS.items()},
             }
 
         return None

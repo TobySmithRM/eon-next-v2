@@ -16,10 +16,13 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 
 from .eonnext import (
+    DAY_UNIT_RATES,
+    NIGHT_UNIT_RATES,
     STANDING_CHARGES,
     UNIT_RATES,
     EonNextAuthError,
     EonNextNotFoundError,
+    flat_unit_rate,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,12 +56,17 @@ def tariff_product_code(tariff_code: str) -> str | None:
     Tariff codes look like ``E-1R-<product>-<region>`` (single rate) or
     ``E-TOU-<product>-<region>`` (single-register time-of-use, e.g. NEXT
     Drive).  Both publish a full rate history - including, for time-of-use,
-    the per-band peak/off-peak rates - so both are priced.  Two-rate (``2R``)
+    the per-band peak/off-peak rates - so both are priced.  So are
+    ``E-FLAT2R`` codes: two registers charged at one price.  Two-rate (``2R``)
     Economy-7 tariffs have separate day/night registers and register-split
     consumption we cannot reconstruct, so they are not priced here.
     """
     parts = tariff_code.split("-")
-    if len(parts) < 4 or parts[0] not in ("E", "G") or parts[1] not in ("1R", "TOU"):
+    if len(parts) < 4 or parts[0] not in ("E", "G") or parts[1] not in (
+        "1R",
+        "TOU",
+        "FLAT2R",
+    ):
         return None
     return "-".join(parts[2:-1])
 
@@ -76,6 +84,11 @@ def _covers(start: datetime | None, end: datetime | None, when: datetime) -> boo
 
 def _tariff_code(agreement: dict[str, Any]) -> str:
     return str((agreement.get("tariff") or {}).get("tariffCode") or "")
+
+
+def _price_set(rates: list[dict[str, Any]]) -> set[tuple[Any, ...]]:
+    keys = ("valid_from", "valid_to", "value_inc_vat", "payment_method")
+    return {tuple(rate.get(key) for key in keys) for rate in rates}
 
 
 def _payment_method(
@@ -125,7 +138,7 @@ def build_prices(
         code = _tariff_code(agreement)
         if not code or code in methods:
             continue
-        unit_rate = (agreement.get("tariff") or {}).get("unitRate")
+        unit_rate = flat_unit_rate(agreement.get("tariff") or {})
         agreed_to = _parse(agreement.get("validTo"))
         # Use the latest known moment within the agreement as the reference so that
         # a retired tariff's final rate is used for method detection.
@@ -218,9 +231,21 @@ class PriceHistory:
             code = _tariff_code(agreement)
             if not code or code in unit_rates or not tariff_product_code(code):
                 continue
-            unit_rates[code] = await self._async_rates(code, UNIT_RATES)
+            unit_rates[code] = await self._async_unit_rates(code)
             standing_charges[code] = await self._async_rates(code, STANDING_CHARGES)
         return build_prices(agreements, unit_rates, standing_charges, now)
+
+    async def _async_unit_rates(self, code: str) -> list[dict[str, Any]]:
+        if code.split("-")[1] != "FLAT2R":
+            return await self._async_rates(code, UNIT_RATES)
+        # Published per register.  Usage is not split by register, so it can
+        # only be priced while both registers cost the same.
+        day = await self._async_rates(code, DAY_UNIT_RATES)
+        night = await self._async_rates(code, NIGHT_UNIT_RATES)
+        if _price_set(day) != _price_set(night):
+            _LOGGER.debug("Day and night rates differ for %s; not costing", code)
+            return []
+        return day
 
     async def _async_rates(self, code: str, kind: str) -> list[dict[str, Any]]:
         try:
