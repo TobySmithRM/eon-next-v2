@@ -10,11 +10,6 @@ This project is a fork of [monsagri/eon-next-v2](https://github.com/monsagri/eon
 ### Bug Fixes
 
 * **tariffs:** load rates for day/night and multi-rate tariffs ([#70](https://github.com/TobySmithRM/eon-next-v2/issues/70)) ([a1ca471](https://github.com/TobySmithRM/eon-next-v2/commit/a1ca4711437cfe2562f829ba9a80978ffc96db7a)), closes [#69](https://github.com/TobySmithRM/eon-next-v2/issues/69)
-
-## [Unreleased]
-
-### Bug Fixes
-
 * Day/night, three-rate and four-rate EV electricity tariffs now load their rates and standing charge. The Current Tariff sensor lists each rate; when all the rates match, that price is also the current unit rate, and `E-FLAT2R-` tariffs are costed. ([#69](https://github.com/TobySmithRM/eon-next-v2/issues/69))
 
 ## [2.7.1](https://github.com/TobySmithRM/eon-next-v2/compare/v2.7.0...v2.7.1) (2026-12-14)
